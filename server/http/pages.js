@@ -277,6 +277,9 @@ ${keys.length ? html`<table class="zn-table"><thead><tr><th scope="col">Name</th
 <button class="zn-button" type="submit">Issue key</button></form></section>` : html`<p class="zn-muted">Only an admin or owner of this project manages its zones and keys.</p>`;
         page(req, res, {
             title: `${p.name}: zones`,
+            // The Share button is Shared's kit button: without kit.css its icon drew full size over the word, a tall box in
+            // the table (the owner's screenshot, 12-08).
+            styles: ['kit.css'],
             body: html`<nav class="crumbs" aria-label="Breadcrumbs"><a href="/projects">Your projects</a> / ${p.name}</nav>
 <h1>${p.name}</h1>
 ${notice ? html`<p class="zn-notice" role="status">${notice}</p>` : ''}

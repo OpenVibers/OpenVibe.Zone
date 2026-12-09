@@ -85,6 +85,10 @@ const { boot, check, done } = require('./helpers/boot');
         const page = await t.get(`/p/${project}`, { as: owner });
         assert.strictEqual(page.status, 200, page.text.slice(0, 200));
         assert(page.text.includes('Apply to all my existing named buckets'));
+        // 12-08 (the owner's screenshot): the Share button is Shared's kit button, so the page loads kit.css (without it
+        // the arrow drew full size over the word, a tall box in the table).
+        assert(page.text.includes('data-ov-share-sheet'), 'a bucket has its Share button');
+        assert(/<link rel="stylesheet" href="[^"]*kit\.css[^"]*">/.test(page.text), 'and the kit stylesheet that draws it');
         const post = await t.get(`/p/${project}/share-default`, {
             as: owner, method: 'POST', form: { audience: 'people', apply_to_all: '1' }, headers: same,
         });
