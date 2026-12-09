@@ -65,7 +65,10 @@ button.sc-btn.sc-primary { border: 0; }
 .zn-card { border: 1px solid var(--border, #1f2d47); border-radius: 12px; padding: 12px 16px; background: var(--bg-card, #131c2e); }
 .zn-card h2 { font-size: 1.1rem; margin: .2rem 0; }
 .zn-table { margin: 8px 0 12px; }
-.zn-section .zn-table { display: block; overflow-x: auto; }
+/* Owner note #1 (12-08): display:block (for the sideways scroll) shrank the table to a third of the page; the scroll is
+   a wrapper's now and the table takes the width. */
+.zn-scroll { overflow-x: auto; }
+.zn-section .zn-table { width: 100%; }
 .zn-n { text-align: right; white-space: nowrap; }
 .zn-badge { font-size: .75rem; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border-light, #2c3d5c); color: var(--text-secondary, #96a7c2); }
 .zn-revoked { opacity: .55; }

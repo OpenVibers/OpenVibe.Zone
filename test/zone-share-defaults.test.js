@@ -89,6 +89,10 @@ const { boot, check, done } = require('./helpers/boot');
         // the arrow drew full size over the word, a tall box in the table).
         assert(page.text.includes('data-ov-share-sheet'), 'a bucket has its Share button');
         assert(/<link rel="stylesheet" href="[^"]*kit\.css[^"]*">/.test(page.text), 'and the kit stylesheet that draws it');
+        // Owner note #1 (12-08): the tables scroll inside a wrapper (they take the page's width), and the quota is a
+        // numeric text field (no native spinner).
+        assert(/<div class="zn-scroll" tabindex="0" role="region" aria-label="[^"]+ zones"><table class="zn-table">/.test(page.text), 'the zone table in its scroll box');
+        assert(page.text.includes('<input name="quota_mb" type="text" inputmode="numeric" pattern="[0-9]*"'), 'no number spinner');
         const post = await t.get(`/p/${project}/share-default`, {
             as: owner, method: 'POST', form: { audience: 'people', apply_to_all: '1' }, headers: same,
         });
