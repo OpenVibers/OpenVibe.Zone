@@ -255,19 +255,19 @@ ${projects.length ? html`<ul class="zn-cards">${projects.map((p) => html`<li cla
         const envSection = (env) => {
             const mine = list.filter((z) => z.env === env);
             return html`<section class="zn-section" aria-labelledby="zn-env-${env}"><h2 id="zn-env-${env}">${env === 'production' ? 'Production' : 'Sandbox'}</h2>
-<table class="zn-table"><thead><tr><th scope="col">Zone (bucket)</th><th scope="col">State</th><th scope="col" class="zn-n">Stored</th><th scope="col" class="zn-n">Quota</th><th scope="col">Created</th><th scope="col"><span class="zn-sr">Actions</span></th></tr></thead>
-<tbody>${mine.map(zoneRow)}</tbody></table>
+<div class="zn-scroll" tabindex="0" role="region" aria-label="${env === 'production' ? 'Production' : 'Sandbox'} zones"><table class="zn-table"><thead><tr><th scope="col">Zone (bucket)</th><th scope="col">State</th><th scope="col" class="zn-n">Stored</th><th scope="col" class="zn-n">Quota</th><th scope="col">Created</th><th scope="col"><span class="zn-sr">Actions</span></th></tr></thead>
+<tbody>${mine.map(zoneRow)}</tbody></table></div>
 ${admin ? html`<form class="zn-form" method="post" action="/p/${project}/zones"><input type="hidden" name="env" value="${env}">
 <label>New zone <input name="name" required minlength="3" maxlength="63" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="assets" autocomplete="off"></label>
-<label>Quota (MB, optional) <input name="quota_mb" type="number" min="1" step="1" inputmode="numeric"></label>
+<label>Quota (MB, optional) <input name="quota_mb" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="none"></label>
 <button class="zn-button" type="submit">Create zone</button></form>` : ''}</section>`;
         };
         const keysSection = admin ? html`<section class="zn-section" aria-labelledby="zn-keys"><h2 id="zn-keys">S3 access keys</h2>
 ${keysError ? html`<p class="zn-error">The keys could not be read just now (${keysError}).</p>` : ''}
-${keys.length ? html`<table class="zn-table"><thead><tr><th scope="col">Name</th><th scope="col">Key id</th><th scope="col">Environment</th><th scope="col">Can</th><th scope="col">Zones</th><th scope="col">Last used</th><th scope="col"><span class="zn-sr">Actions</span></th></tr></thead>
+${keys.length ? html`<div class="zn-scroll" tabindex="0" role="region" aria-label="S3 access keys"><table class="zn-table"><thead><tr><th scope="col">Name</th><th scope="col">Key id</th><th scope="col">Environment</th><th scope="col">Can</th><th scope="col">Zones</th><th scope="col">Last used</th><th scope="col"><span class="zn-sr">Actions</span></th></tr></thead>
 <tbody>${keys.map((k) => html`<tr class="${k.revoked_at ? 'zn-revoked' : ''}"><td>${k.name}</td><td><code>${k.id}</code></td><td>${k.env}</td><td>${k.permissions}</td>
 <td>${k.zones.length ? k.zones.map((id) => (list.find((z) => z.id === id) || {}).name || id).join(', ') : 'every zone'}</td><td>${day(k.last_used_at)}</td>
-<td>${k.revoked_at ? `revoked ${day(k.revoked_at)}` : html`<form method="post" action="/p/${project}/keys/${k.id}/revoke"><button class="zn-button zn-danger" type="submit">Revoke</button></form>`}</td></tr>`)}</tbody></table>`
+<td>${k.revoked_at ? `revoked ${day(k.revoked_at)}` : html`<form method="post" action="/p/${project}/keys/${k.id}/revoke"><button class="zn-button zn-danger" type="submit">Revoke</button></form>`}</td></tr>`)}</tbody></table></div>`
         : html`<p class="zn-muted">No keys yet.</p>`}
 <form class="zn-form" method="post" action="/p/${project}/keys">
 <label>Name <input name="name" required maxlength="80" placeholder="ci deploys" autocomplete="off"></label>
