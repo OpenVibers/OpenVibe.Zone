@@ -207,7 +207,7 @@ ${projects.length ? html`<ul class="zn-cards">${projects.map((p) => html`<li cla
     async function projectView(req, res, project, { notice = null, secret = null, error = null } = {}) {
         const me = person(req);
         if (!me) return signInPage(req, res, `/p/${project}`);
-        if (!PROJECT_RE.test(project)) return page(req, res, { title: 'Not found', body: html`<h1>Not found</h1><p>No such project.</p>` }, 404);
+        if (!PROJECT_RE.test(project)) return page(req, res, { title: 'Not found', body: html`<h1>Not found</h1><p>No such project. <a href="/projects">Your projects</a>.</p>` }, 404);
         let role, projects;
         try {
             projects = await clients.projectsOf(me.token);
@@ -307,7 +307,7 @@ ${keysSection}
             const me = person(req);
             if (!me) return signInPage(req, res, `/p/${project}`);
             if (!sameOrigin(req, config.baseUrl)) return page(req, res, { title: 'Refused', body: html`<h1>Refused</h1><p>A change must come from this site's own page.</p>` }, 403);
-            if (!PROJECT_RE.test(project)) return page(req, res, { title: 'Not found', body: html`<h1>Not found</h1>` }, 404);
+            if (!PROJECT_RE.test(project)) return page(req, res, { title: 'Not found', body: html`<h1>Not found</h1><p>No such project. <a href="/projects">Your projects</a>.</p>` }, 404);
             try {
                 const role = await clients.memberRole(project, me.subject);
                 if (!ADMIN.has(role)) return page(req, res, { title: 'Refused', body: html`<h1>Refused</h1><p>Only an admin or owner of this project changes its zones and keys.</p>` }, 403);
