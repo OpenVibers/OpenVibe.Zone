@@ -12,7 +12,9 @@ const cache = require('openvibe-shared/cache-policy');
 const { asyncRouter } = require('./router');
 
 const SITE_NAME = 'OpenVibe.Zone';
-const DESCRIPTION = 'OpenVibe.Zone: private S3-compatible storage zones for your OpenVibe projects.';
+// The one home summary: JSON-LD, the llms summary, the home route and the
+// layout fallback (identical literal there, pinned by test) all serve this.
+const DESCRIPTION = "Private S3 buckets for your OpenVibe projects: create zones, issue access keys scoped to them, and use the AWS SDKs, rclone or any S3 tool.";
 const DISALLOW = ['/auth/', '/api/', '/projects', '/p/'];
 
 const PAGE_TEXT = {
