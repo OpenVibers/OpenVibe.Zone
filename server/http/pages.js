@@ -24,7 +24,7 @@ const showcase = require('openvibe-shared/showcase');
 const cache = require('openvibe-shared/cache-policy');
 const kit = require('openvibe-shared/kit');
 const { asyncRouter } = require('./router');
-const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
+const { createDiscoveryRoutes, homeJsonLd, DESCRIPTION } = require('./discovery');
 const { sameOrigin } = require('./principal');
 const { html, raw } = require('../render/html');
 const { pickBlock, foldBlock } = require('../render/short');
@@ -129,7 +129,7 @@ console.log(await zone.zones.usage(z.id));` },
             agent: true, index: true, cache: me ? null : PUBLIC_CACHE, styles: [showcase.STYLESHEET],
             shipped: false,
             jsonLd: [...homeJsonLd(config), { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: faq.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }],
-            description: 'Private S3 buckets for your OpenVibe projects: create zones, issue access keys scoped to them, and use the AWS SDKs, rclone or any S3 tool.',
+            description: DESCRIPTION,
             body: html`${raw(hero)}
 ${raw(showcase.steps({
                 title: 'From nothing to a bucket',
