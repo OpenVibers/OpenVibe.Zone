@@ -221,9 +221,10 @@ async function crawlWrites(t, app, values, people, needles, { concurrency = WRIT
             rec[kind]++;
             if (code) rec.codes[code] = (rec.codes[code] || 0) + 1;
             const key = task.method.toUpperCase() + ' ' + task.path;
-            const route = rec.routes[key] || (rec.routes[key] = { own: 0, codes: {}, actors: {} });
+            const route = rec.routes[key] || (rec.routes[key] = { own: 0, codes: {}, actors: {}, statuses: {} });
             if (kind === 'own') route.own++;
             if (code) route.codes[code] = (route.codes[code] || 0) + 1;
+            route.statuses[r.status] = (route.statuses[r.status] || 0) + 1;
             // The person who asked: the outcome belongs to a method, a path, an actor and a body case.
             const actor = route.actors[task.who] || (route.actors[task.who] = { own: 0, codes: {} });
             if (kind === 'own') actor.own++;

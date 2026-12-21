@@ -118,8 +118,11 @@ const ORIGIN = 'https://openvibe.zone';
         // The well-formed body: every write is either covered by its own handler or refused by name, and the
         // ones that are not covered are the ones the app refuses by shape - the auth routes and the release
         // metrics do not serve a write, and the project pages answer a sign-in or a refusal.
-        const uncovered = Object.entries(wellFormed.routes).filter(([, v]) => !v.own).map(([route, v]) => ({ route, codes: Object.keys(v.codes) }));
+        const uncovered = Object.entries(wellFormed.routes).filter(([, v]) => !v.own).map(([route, v]) => ({ route, codes: Object.keys(v.codes), statuses: Object.keys(v.statuses) }));
         for (const u of uncovered) {
+            // A refusal is a refusal, but a broken one is not: an answer with a server error means the app
+            // failed, not that it turned the request away, so it fails the claim.
+            for (const status of u.statuses) assert.ok(Number(status) < 500, "the write was answered with a server error (" + status + "): " + u.route);
             if (u.codes.length) {
                 for (const code of u.codes) assert.ok(REFUSALS.includes(code), "the refusal is one the app names (" + code + "): " + u.route);
             } else {
