@@ -80,6 +80,14 @@ const PEOPLE = { anonymous: null, dev: 'D' };
     assert.deepStrictEqual(Object.keys(unmounted.cases[0].codes), ['route.not_found'], 'and every refusal is named');
     assert.equal(unmounted.cases[0].boundary, unmounted.cases[0].expected, 'and every one of them is boundary coverage, not the route\'s answer');
 
+    // An answer with no code is not the route's own answer unless it is a success: a page that answers a
+    // sign-in or a refusal is a refusal in front of the handler, and a page that answers its own work is not.
+    const refused = await crawlWrites({ get: async () => ({ status: 403, text: '<!doctype html><p>Refused</p>', headers: {} }) }, APP, () => ['x'], { anonymous: null }, {}, { bodies: [WELL_FORMED], origin: ORIGIN });
+    assert.equal(refused.cases[0].own, 0, 'a refusal page with no code is not the route\'s own answer');
+    assert.equal(refused.cases[0].boundary, refused.cases[0].expected, 'every one of them is boundary coverage');
+    const worked = await crawlWrites({ get: async () => ({ status: 200, text: '<!doctype html><p>Saved</p>', headers: {} }) }, APP, () => ['x'], { anonymous: null }, {}, { bodies: [WELL_FORMED], origin: ORIGIN });
+    assert.equal(worked.cases[0].own, worked.cases[0].expected, 'a page that answers its own work is the route\'s own answer');
+
     // A write answered by a first-party guard is listed: that answer is not the route's own.
     for (const guard of GUARD_CODES) {
         const guarded = await crawlWrites({ get: async () => ({ status: 403, text: JSON.stringify({ code: guard }), headers: {} }) }, APP, () => ['x'], { anonymous: null }, {}, { bodies: [BROKEN, WELL_FORMED], origin: ORIGIN });
