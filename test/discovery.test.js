@@ -32,6 +32,11 @@ const { boot, check, done } = require('./helpers/boot');
             assert.match(r.text, /\(https?:\/\/[^)]*\/index\.md\)/);
             assert.match(r.text, /\(https?:\/\/[^)]*\/sitemap\.xml\)/);
             assert.ok(r.text.includes('\n## Optional\n') && r.text.lastIndexOf('\n## ') === r.text.indexOf('\n## Optional\n'), 'Optional is last');
+            assert.match(r.text, /## Command line/);
+            assert.ok(r.text.includes(`curl -fsS "https://openvibe.zone/openapi.json" | jq '.paths | keys'`));
+            assert.ok(r.text.includes(`curl -fsS "https://openvibe.zone/.well-known/agent.json" | jq '{name, api, openapi}'`));
+            assert.ok(r.text.includes(`curl -fsS -H "Accept: text/markdown" "https://openvibe.zone/docs" | head -20`));
+            assert.ok(r.text.indexOf('## Command line') < r.text.indexOf('## Optional\n'), 'command line comes before Optional');
         });
 
         await check('llms-full.txt lists every public page', async () => {
