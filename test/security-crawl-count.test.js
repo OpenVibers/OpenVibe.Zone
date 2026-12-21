@@ -9,7 +9,7 @@
  */
 const assert = require('assert');
 const { check, done } = require('./helpers/boot');
-const { crawlWrites } = require('./security-crawl');
+const { crawlWrites, writePaths } = require('./security-crawl');
 
 /** A booted app with one route that has a parameter: the crawler needs its router stack. */
 const APP = {
@@ -30,10 +30,13 @@ const ORIGIN = 'https://openvibe.zone';
             get: async (path) => { asked.push(path); throw new Error('the socket died before the answer'); },
         };
         const r = await crawlWrites(t, APP, () => ['x'], { anonymous: null, dev: 'D' }, { SENTINEL: 'sentinel-not-a-secret' }, { origin: ORIGIN });
-        assert.equal(r.expected, 2, 'the write route and path of the app, as two people');
-        assert.equal(r.asked, 2, 'both requests were asked');
-        assert.equal(r.answered, 0, 'neither one got an answer');
-        assert.equal(r.missed.length, 2, 'both are listed as missed');
+        // The matrix is counted from the inventory, not assumed: every write route and path of the app (its own
+        // stack plus the share routes the SDK publishes), as every person.
+        const matrix = writePaths(APP, () => ['x']).length * 2;
+        assert.equal(r.expected, matrix, 'the write route and path of the app, as two people (' + r.expected + ' of ' + matrix + ')');
+        assert.equal(r.asked, matrix, 'every one of them was asked');
+        assert.equal(r.answered, 0, 'not one got an answer');
+        assert.equal(r.missed.length, matrix, 'all of them are listed as missed');
     });
 
     await check('a write request that got an answer is coverage', async () => {

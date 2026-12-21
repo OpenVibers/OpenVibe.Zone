@@ -3,27 +3,32 @@
 // every write request carries the app's own Origin - as every person, with a broken body and with a well-formed
 // one - so the routes that answer an origin differently are really reached.
 const assert = require('assert');
-const { crawlWrites, BROKEN } = require('./security-crawl');
+const { crawlWrites, writePaths, BROKEN, WELL_FORMED, GUARD_CODES } = require('./security-crawl');
 
 /** The app's own origin: the write half sends it, or the crawl refuses to run. */
 const ORIGIN = 'https://openvibe.zone';
-/** A body the parser refuses, and one the route itself has to answer. */
-const WELL_FORMED = JSON.stringify({ title: 'x', body: 'x', visibility: 'public' });
-
 /** An app with one route that has a parameter: the crawler needs its router stack. */
 const APP = { _router: { stack: [{ route: { path: '/thing/:id', methods: { get: true, post: true } } }] } };
+/** The people of the matrix. */
+const PEOPLE = { anonymous: null, dev: 'D' };
 
 (async () => {
+    // The matrix is counted from the inventory, not assumed: the crawler's write matrix is every write route
+    // and path of the app (its own stack plus the share routes the SDK publishes), as every person.
+    const paths = writePaths(APP, () => ['x']);
+    const matrix = paths.length * Object.keys(PEOPLE).length;
+
     // A write request that never reached the app is not coverage.
     const dead = { get: async () => { throw new Error('the socket died before the answer'); } };
-    const missed = await crawlWrites(dead, APP, () => ['x'], { anonymous: null, dev: 'D' }, {}, { origin: ORIGIN });
-    assert.equal(missed.asked, 2, 'both requests were asked');
-    assert.equal(missed.answered, 0, 'neither one got an answer');
-    assert.equal(missed.missed.length, 2, 'both are listed as missed');
+    const missed = await crawlWrites(dead, APP, () => ['x'], PEOPLE, {}, { origin: ORIGIN });
+    assert.equal(missed.expected, matrix, 'every write route and path of the app, as every person (' + missed.expected + ' of ' + matrix + ')');
+    assert.equal(missed.asked, matrix, 'every one of them was asked');
+    assert.equal(missed.answered, 0, 'not one of them got an answer');
+    assert.equal(missed.missed.length, matrix, 'all of them are listed as missed');
 
     // A write request that got an answer is coverage.
     const alive = { get: async () => ({ status: 200, text: 'ok', headers: {} }) };
-    const answered = await crawlWrites(alive, APP, () => ['x'], { anonymous: null, dev: 'D' }, {}, { origin: ORIGIN });
+    const answered = await crawlWrites(alive, APP, () => ['x'], PEOPLE, {}, { origin: ORIGIN });
     assert.equal(answered.answered, answered.expected, 'every request got an answer');
     assert.deepStrictEqual(answered.missed, [], 'none of them is missed');
 
@@ -33,16 +38,29 @@ const APP = { _router: { stack: [{ route: { path: '/thing/:id', methods: { get: 
     for (const body of [BROKEN, WELL_FORMED]) {
         await crawlWrites(t, APP, () => ['x'], { anonymous: null, author: 'A' }, {}, { body, origin: ORIGIN });
     }
-    assert.equal(sent.length, 4, 'the write route and path, as two people, with two bodies');
+    assert.equal(sent.length, paths.length * 2 * 2, 'every write route and path, as two people, with both bodies (' + sent.length + ' of ' + paths.length * 4 + ')');
     for (const who of ['anonymous', 'author']) {
         for (const body of [BROKEN, WELL_FORMED]) {
             const one = sent.find((s) => s.who === who && s.body === body);
-            assert.ok(one, `the request as ${who} with ${body === BROKEN ? 'a broken' : 'a well-formed'} body was made`);
+            assert.ok(one, 'the request as ' + who + ' with ' + (body === BROKEN ? 'a broken' : 'a well-formed') + ' body was made');
             assert.equal(one.origin, ORIGIN, 'and it carries the app origin');
             // The same-site marker is what lets the write reach the route's own authorization: the share
-            // router's CSRF guard answers 403 `share.csrf` for a cookie-authenticated write without it.
+            // router's CSRF guard answers 403 'share.csrf' for a cookie-authenticated write without it.
             assert.equal(one.marker, 'same-origin', 'and it carries the browser same-site marker');
         }
+    }
+
+    // Both bodies in one crawl: the matrix counts them apart, and the answers are named by their code.
+    const both = await crawlWrites(alive, APP, () => ['x'], PEOPLE, {}, { bodies: [BROKEN, WELL_FORMED], origin: ORIGIN });
+    assert.equal(both.expected, paths.length * Object.keys(PEOPLE).length * 2, 'both bodies: every write route and path, as every person, twice (' + both.expected + ')');
+    assert.equal(both.asked, both.expected, 'every one of them was asked');
+    assert.deepStrictEqual(both.guarded, [], 'no write was answered by the first-party guard');
+
+    // A write answered by a first-party guard is listed: that answer is not the route's own.
+    for (const guard of GUARD_CODES) {
+        const guarded = await crawlWrites({ get: async () => ({ status: 403, text: JSON.stringify({ code: guard }), headers: {} }) }, APP, () => ['x'], { anonymous: null }, {}, { bodies: [BROKEN, WELL_FORMED], origin: ORIGIN });
+        assert.equal(guarded.guarded.length, guarded.expected, 'every write was answered by ' + guard + ' and is listed (' + guarded.guarded.length + ' of ' + guarded.expected + ')');
+        assert.deepStrictEqual(guarded.codes, { [guard]: guarded.expected }, 'the answers are counted by their code');
     }
 
     // A write crawl without the app origin does not run at all.
