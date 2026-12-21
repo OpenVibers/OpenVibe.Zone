@@ -16,6 +16,13 @@ const realCreate = appModule.createApp;
 appModule.createApp = async (...a) => { const built = await realCreate(...a); capturedApp = built.app; return built; };
 const { boot, check, done } = require('./helpers/boot');
 const { crawlWrites, getPaths, crawl, listRoutes, expand, leaks, nextAddress, BROKEN, WELL_FORMED, shareRoutes } = require('./security-crawl');
+/**
+ * The app's own refusals: the answers that turn a write away before the handler that would have done the work
+ * (the token a route asks for, the capability it wants, the parser that refuses a broken body, the internal
+ * route that is for internal callers only, and the API's own not-found answer). They are boundary coverage:
+ * the request reached the app and was turned away, so they are not the route's answer.
+ */
+const REFUSALS = ['token.required', 'capability.denied', 'request.malformed_json', 'zone.internal_only', 'route.not_found'];
 
 const SECRETS = { OV_OAUTH_CLIENT_SECRET: 'sentinel-not-a-secret-oauth-client' };
 
@@ -66,7 +73,7 @@ const ORIGIN = 'https://openvibe.zone';
         const people = { anonymous: null, dev };
         // Both bodies: the parser's refusal and the handler's own answer are two cases, and the matrix counts
         // them apart, so a crawl that asked one body only was never the matrix it claimed to be.
-        const r = await crawlWrites(t, capturedApp, () => ['x'], people, SECRETS, { origin: ORIGIN, bodies: [BROKEN, WELL_FORMED] });
+        const r = await crawlWrites(t, capturedApp, () => ['x'], people, SECRETS, { origin: ORIGIN, bodies: [BROKEN, WELL_FORMED], boundaryCodes: REFUSALS });
         // The matrix is counted, not assumed: every write route and path of the app was asked, as every
         // person, each request with its own address, and each one must have reached the app.
         const writePairs = [];
@@ -95,6 +102,41 @@ const ORIGIN = 'https://openvibe.zone';
         // guard in front of the routes, or the service's own cross-site refusal), so every write that was answered
         // reached the route's own answer; and the answers are counted by their code, so the handler is named.
         assert.ok(Object.keys(r.codes).length, "the answers are named by the code of the handler that answered (" + JSON.stringify(r.codes) + ")");
+        // The two body cases are counted apart, and every route inside each of them is named: a route that was
+        // turned away before its handler is boundary coverage, and the claim of coverage says which ones those are.
+        assert.equal(r.cases.length, 2, "the two body cases are counted apart");
+        const [broken, wellFormed] = r.cases;
+        assert.equal(broken.expected, r.expected / 2, "the broken body was asked every write route and path, as every person");
+        assert.equal(wellFormed.expected, r.expected / 2, "and so was the well-formed one");
+        // The broken body: no API write reached its handler - the parser refused it, or the route's own guard
+        // turned it away first. The share router is the exception: it answers with its own validation.
+        for (const [route, v] of Object.entries(broken.routes)) {
+            if (!/^(POST|PUT|PATCH) \/api\//.test(route) || route.includes('/share')) continue;
+            assert.strictEqual(v.own, 0, "the broken body never reached the handler: " + route);
+            for (const code of Object.keys(v.codes)) assert.ok(REFUSALS.includes(code), "the broken body was refused by a named refusal (" + code + "): " + route);
+        }
+        // The well-formed body: every write is either covered by its own handler or refused by name, and the
+        // ones that are not covered are the ones the app refuses by shape - the auth routes and the release
+        // metrics do not serve a write, and the project pages answer a sign-in or a refusal.
+        const uncovered = Object.entries(wellFormed.routes).filter(([, v]) => !v.own).map(([route, v]) => ({ route, codes: Object.keys(v.codes) }));
+        for (const u of uncovered) {
+            if (u.codes.length) {
+                for (const code of u.codes) assert.ok(REFUSALS.includes(code), "the refusal is one the app names (" + code + "): " + u.route);
+            } else {
+                assert.ok(/ \/(auth\/|release-metrics|p\/)/.test(u.route), "the write that reached no route is one the app serves for another shape: " + u.route);
+            }
+        }
+        // The positive evidence: the matrix reached handlers, and the share router's own answers are among them.
+        const covered = Object.entries(wellFormed.routes).filter(([, v]) => v.own).map(([route, v]) => ({ route, codes: Object.keys(v.codes) }));
+        assert.ok(covered.length, "the well-formed body reached the handlers (" + covered.length + " of " + Object.keys(wellFormed.routes).length + ")");
+        assert.ok(covered.some((c) => c.route.includes('/share')), "the share router's own answers are among them: " + JSON.stringify(covered.map((c) => c.route + " " + JSON.stringify(c.codes))));
+        // The share router is mounted: the signed-in person reaches its own answers, and the anonymous one is
+        // turned away by the token the route asks for.
+        const shareRoute = Object.entries(wellFormed.routes).find(([route]) => route.includes('/share'));
+        assert.ok(shareRoute, "the share router is in the matrix");
+        assert.strictEqual(shareRoute[1].actors.dev.own, 1, "the signed-in person reached the share router's own answer");
+        assert.strictEqual(shareRoute[1].actors.anonymous.own, 0, "the anonymous one did not");
+        assert.ok(shareRoute[1].actors.anonymous.codes["token.required"], "and the share router asked it for a token: " + JSON.stringify(shareRoute[1].actors.anonymous.codes));
         process.stdout.write("  " + r.asked + " write requests: " + writePairs.length + " write routes and paths as " + Object.keys(people).length + " people, with both bodies; the answers by code: " + JSON.stringify(r.codes) + "\n");
         assert.deepStrictEqual(r.found, []);
     });

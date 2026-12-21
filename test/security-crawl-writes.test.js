@@ -55,6 +55,30 @@ const PEOPLE = { anonymous: null, dev: 'D' };
     assert.equal(both.expected, paths.length * Object.keys(PEOPLE).length * 2, 'both bodies: every write route and path, as every person, twice (' + both.expected + ')');
     assert.equal(both.asked, both.expected, 'every one of them was asked');
     assert.deepStrictEqual(both.guarded, [], 'no write was answered by the first-party guard');
+    // The two cases are counted apart, and each route inside each of them is named: a route that reached its
+    // own handler is told from one that was turned away before it.
+    assert.equal(both.cases.length, 2, 'the two body cases are counted apart');
+    for (const rec of both.cases) {
+        assert.equal(rec.expected, both.expected / 2, 'each case asked every write route and path, as every person');
+        assert.equal(rec.answered, rec.expected, 'every request of the case got an answer');
+        assert.equal(rec.own, rec.expected, 'every write of the case reached its own handler');
+        assert.deepStrictEqual(rec.boundary, 0, 'and none of them was turned away before it');
+    }
+    assert.deepStrictEqual(both.cases.map((c) => c.body), [BROKEN, WELL_FORMED], 'the cases are the bodies, in order');
+
+    // The share router is mounted behind a path test, so the walk cannot see it: the inventory names it from
+    // the SDK's own list. A router that is NOT mounted must fail the claim - the path falls through to the
+    // app's not-found answer, which is a refusal in front of the route and not the route's own answer.
+    const SHARE_APP = { _router: { stack: [{ route: { path: '/api/v1/share/people', methods: { post: true } } }] } };
+    const own = { status: 200, text: JSON.stringify({ ok: true }), headers: {} };
+    const notFound = { status: 404, text: JSON.stringify({ code: 'route.not_found' }), headers: {} };
+    const mounted = await crawlWrites({ get: async (p) => (p === '/api/v1/share/people' ? own : notFound) }, SHARE_APP, () => ['x'], { anonymous: null }, {}, { bodies: [WELL_FORMED], origin: ORIGIN, boundaryCodes: ['route.not_found'] });
+    assert.equal(mounted.cases[0].routes['POST /api/v1/share/people'].own, 1, 'the mounted share route reached its own handler');
+    assert.ok(mounted.cases[0].boundary > 0, 'and the share routes that are not mounted are boundary coverage (' + mounted.cases[0].boundary + ')');
+    const unmounted = await crawlWrites({ get: async () => notFound }, SHARE_APP, () => ['x'], { anonymous: null }, {}, { bodies: [WELL_FORMED], origin: ORIGIN, boundaryCodes: ['route.not_found'] });
+    assert.strictEqual(unmounted.cases[0].routes['POST /api/v1/share/people'].own, 0, 'an unmounted share router reached no handler');
+    assert.deepStrictEqual(Object.keys(unmounted.cases[0].codes), ['route.not_found'], 'and every refusal is named');
+    assert.equal(unmounted.cases[0].boundary, unmounted.cases[0].expected, 'and every one of them is boundary coverage, not the route\'s answer');
 
     // A write answered by a first-party guard is listed: that answer is not the route's own.
     for (const guard of GUARD_CODES) {

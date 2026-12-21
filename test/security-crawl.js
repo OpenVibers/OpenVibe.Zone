@@ -149,7 +149,7 @@ async function crawl(t, paths, people, needlesFor, { concurrency = GET_CONCURREN
 function writePaths(app, values, { extra = [] } = {}) {
     const out = [];
     for (const route of listRoutes(app)) {
-        for (const method of route.methods.filter((m) => ["post", "put", "patch", "delete"].includes(m))) {
+        for (const method of route.methods.filter((m) => ['post', 'put', 'patch', 'delete'].includes(m))) {
             for (const p of expand(route.path, values)) out.push({ method, path: p });
         }
     }
@@ -171,7 +171,7 @@ const WELL_FORMED = JSON.stringify({ title: 'x', body: 'x', visibility: 'public'
  *  x-requested-with (`share.csrf` - a guard mounted in front of the routes), and a service refuses a signed-in
  *  write that does not come from this site (`request.cross_site` - the route's own cross-site check). */
 const GUARD_CODES = ['share.csrf', 'request.cross_site'];
-async function crawlWrites(t, app, values, people, needles, { concurrency = WRITE_CONCURRENCY, body = BROKEN, bodies = null, origin = null, extra = [] } = {}) {
+async function crawlWrites(t, app, values, people, needles, { concurrency = WRITE_CONCURRENCY, body = BROKEN, bodies = null, origin = null, extra = [], boundaryCodes = [] } = {}) {
     if (!origin) throw new Error('crawlWrites needs the app origin (config.baseUrl): a write without it is not the request a browser makes');
     // The bodies are the cases: the parser's refusal and the handler's own answer are two, and the matrix
     // counts them apart, so a crawl that asked one body only was never the matrix it claimed to be.
@@ -179,13 +179,17 @@ async function crawlWrites(t, app, values, people, needles, { concurrency = WRIT
     const tasks = [];
     for (const { method, path: p } of writePaths(app, values, { extra })) {
         for (const [who, as] of Object.entries(people)) {
-            for (const b of list) tasks.push({ who, as, method, path: p, body: b });
+            for (let bi = 0; bi < list.length; bi++) tasks.push({ who, as, method, path: p, body: list[bi], bi });
         }
     }
     const found = [];
     const statuses = {};
     const codes = {};
     const guarded = [];
+    const boundary = [];
+    // The cases, counted apart, and the routes inside each of them: a route that was never reached by its own
+    // handler is named here, so the claim of coverage can say which routes it does not have.
+    const cases = list.map((b) => ({ body: b, expected: 0, answered: 0, own: 0, guarded: 0, boundary: 0, codes: {}, routes: {} }));
     let answered = 0;
     let asked = 0;
     const missed = [];
@@ -195,18 +199,39 @@ async function crawlWrites(t, app, values, people, needles, { concurrency = WRIT
             const task = queue.shift();
             asked++;
             let r;
-            try { r = await t.get(task.path, { method: task.method.toUpperCase(), ...(task.as ? { as: task.as } : {}), body: task.body, headers: { "content-type": "application/json", origin, "sec-fetch-site": "same-origin", "x-forwarded-for": nextAddress() } }); } catch (e) { r = { status: 0, text: "", headers: {} }; missed.push(task.who + " " + task.method + " " + task.path); }
+            try { r = await t.get(task.path, { method: task.method.toUpperCase(), ...(task.as ? { as: task.as } : {}), body: task.body, headers: { 'content-type': 'application/json', origin, 'sec-fetch-site': 'same-origin', 'x-forwarded-for': nextAddress() } }); } catch (e) { r = { status: 0, text: '', headers: {} }; missed.push(task.who + ' ' + task.method + ' ' + task.path); }
             if (r.status) answered++;
-            const cls = r.status ? String(r.status)[0] + "xx" : "none";
+            const cls = r.status ? String(r.status)[0] + 'xx' : 'none';
             statuses[cls] = (statuses[cls] || 0) + 1;
             // Which handler answered: the code the answer carries, and the guard's own answer by name.
             const code = codeOf(r);
             if (code) codes[code] = (codes[code] || 0) + 1;
-            if (GUARD_CODES.includes(code)) guarded.push(task.who + " " + task.method + " " + task.path);
-            for (const l of leaks(r, needles)) found.push(task.who + ": " + task.method + " " + task.path + " to " + r.status + " carries " + l.label + " in its " + l.where);
+            // What kind of answer this was: the route's own answer, a first-party guard in front of it, or the
+            // app's own boundary refusal (a named code, or an answer with no code that is not a success - a page
+            // that answers a sign-in form). A request turned away before the handler is boundary coverage: it
+            // reached the app, but not the route, so it cannot count as the route's answer.
+            const kind = GUARD_CODES.includes(code) ? 'guarded'
+                : (boundaryCodes.includes(code) || (!code && !(r.status >= 200 && r.status < 300)) ? 'boundary' : 'own');
+            if (kind === 'guarded') guarded.push(task.who + ' ' + task.method + ' ' + task.path);
+            if (kind === 'boundary') boundary.push(task.who + ' ' + task.method + ' ' + task.path + (code ? ' ' + code : ''));
+            // The case and the route it belongs to: the matrix is counted by what each answer was.
+            const rec = cases[task.bi];
+            rec.expected++;
+            if (r.status) rec.answered++;
+            rec[kind]++;
+            if (code) rec.codes[code] = (rec.codes[code] || 0) + 1;
+            const key = task.method.toUpperCase() + ' ' + task.path;
+            const route = rec.routes[key] || (rec.routes[key] = { own: 0, codes: {}, actors: {} });
+            if (kind === 'own') route.own++;
+            if (code) route.codes[code] = (route.codes[code] || 0) + 1;
+            // The person who asked: the outcome belongs to a method, a path, an actor and a body case.
+            const actor = route.actors[task.who] || (route.actors[task.who] = { own: 0, codes: {} });
+            if (kind === 'own') actor.own++;
+            if (code) actor.codes[code] = (actor.codes[code] || 0) + 1;
+            for (const l of leaks(r, needles)) found.push(task.who + ': ' + task.method + ' ' + task.path + ' to ' + r.status + ' carries ' + l.label + ' in its ' + l.where);
         }
     }));
-    return { found, answered, asked, missed, expected: tasks.length, statuses, codes, guarded };
+    return { found, answered, asked, missed, expected: tasks.length, statuses, codes, guarded, boundary, cases };
 }
 /** The code an answer carries in its JSON body, when it has one ('' otherwise). */
 function codeOf(r) {
