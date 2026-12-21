@@ -58,8 +58,18 @@ function createDiscoveryRoutes(ctx) {
             + seo.robotsTxt({ sitemaps: [abs('/sitemap.xml')], disallow: DISALLOW }));
     });
 
+    const commandLine = () => `## Command line
+
+Public Zone JSON and Markdown with curl and jq:
+
+\`\`\`sh
+curl -fsS "${abs('/openapi.json')}" | jq '.paths | keys'
+curl -fsS "${abs('/.well-known/agent.json')}" | jq '{name, api, openapi}'
+curl -fsS -H "Accept: text/markdown" "${abs('/docs')}" | head -20
+\`\`\`
+`;
     r.get('/llms.txt', (_req, res) => {
-        res.type('text/plain').set('Cache-Control', TEXT).send(seo.llmsTxt({
+        const llms = seo.llmsTxt({
             name: SITE_NAME,
             summary: DESCRIPTION,
             // AGT-5: own pages link their Markdown twins (openvibe-shared 4.108.0); ## Optional is what an agent may skip.
@@ -83,7 +93,9 @@ function createDiscoveryRoutes(ctx) {
                 { title: 'OpenVibe.Media', url: 'https://openvibe.media', note: 'the objects inside every zone' },
                 { title: 'OpenVibe.Network', url: 'https://openvibe.network', note: 'accounts, apps and grants' },
             ],
-        }));
+        });
+        const body = llms.includes('\n## Optional\n') ? llms.replace('\n## Optional\n', `\n${commandLine()}\n## Optional\n`) : `${llms}\n${commandLine()}`;
+        res.type('text/plain').set('Cache-Control', TEXT).send(body);
     });
 
     r.get('/llms-full.txt', async (_req, res) => {
