@@ -56,6 +56,9 @@ Zone never lists keys, never holds bytes and never counts.
   - the resource index, `GET /api/v1/resources` (`zone.resource.read`);
   - control, `POST /api/v1/resources/control` (`zone.resource.control`, action `delete`).
 
+Other storage and memory offerings (collections, a consented memory connector, expiring and locked zones) are
+research only: see [the shortlist](docs/storage-offerings-research.md). None is built, switched on or priced.
+
 ## Capabilities and API
 
 Base `https://openvibe.zone/api/v1` (`https://api.openvibe.zone/api/v1` is the same API). A caller is either:
