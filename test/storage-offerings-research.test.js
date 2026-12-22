@@ -61,6 +61,50 @@ function entries(text) {
         assert.match(memory.text, /OpenVibe\.AI keeps ordinary memory/);
     });
 
+    await check('zone deletion is stated as irreversible and held, apart from a restorable object deletion, as the code does', async () => {
+        const today = (text.split(/^## What Zone is today\s*$/m)[1] || '').split(/^## /m)[0];
+        // The code: a zone delete has no restore (the control dry run says so), refuses a held or non-empty zone; a
+        // deleted object is restorable for Media's deleted_retention_days.
+        const api = fs.readFileSync(path.join(ROOT, 'server', 'http', 'api.js'), 'utf8');
+        const zones = fs.readFileSync(path.join(ROOT, 'server', 'zone', 'zones.js'), 'utf8');
+        assert.match(api, /delete the zone and every object in it, with no restore/);
+        assert.match(zones, /'zone\.held'/);
+        assert.match(zones, /'zone\.not_empty'/);
+        assert.match(fs.readFileSync(path.join(ROOT, 'server', 'http', 'pages.js'), 'utf8'), /deleted_retention_days/);
+        assert.doesNotMatch(today, /Deletion is a soft delete/, 'zone deletion is not called a soft delete');
+        assert.match(today, /^- Deleting one object is recoverable[^]*`deleted_retention_days`/m);
+        assert.match(today, /^- Deleting a whole zone is not recoverable\.[^]*with no restore/m);
+        assert.match(today, /`zone\.not_empty`/);
+        assert.match(today, /^- A retention hold wins over deletion\.[^]*`zone\.held`/m);
+    });
+
+    await check('deleting a collection is scoped to its own records and never deletes the zone', async () => {
+        const collections = entries(text).find((e) => /collections/i.test(e.title));
+        assert.ok(collections, 'a collections entry');
+        const deletion = collections.text.match(/^- \*\*Deletion:\*\* (.*(?:\n {2}.*)*)/m)[1];
+        assert.doesNotMatch(deletion, /deleting the collection is deleting its zone/i);
+        assert.match(deletion, /Deleting the collection deletes only the records under the collection's own prefix/);
+        assert.match(deletion, /never deletes the zone or any other object in it/);
+        assert.match(deletion, /held record stays/);
+        assert.match(deletion, /Deleting the\s+zone is a separate act[^]*with no restore/);
+        assert.match(text, /an entry\s+never deletes a zone or any object it did not write/);
+    });
+
+    await check('no real person\'s memory before person-scoped consent, export, Forget and revocation', async () => {
+        assert.match(text, /^- \*\*A person's data waits for that person's controls\.\*\* Before any real person's data is written/m);
+        for (const control of [/consent asked and recorded per person \(never a project setting\)/, /export of\s+that person's items only/,
+            /Forget of one item and of all of them/, /revocation of the consent, which stops every\s+new write at once and deletes what was kept/]) {
+            assert.match(text, control);
+        }
+        const memory = entries(text).find((e) => /memory/i.test(e.title));
+        const gate = memory.text.match(/^- \*\*Gate:\*\* (.*(?:\n {2}.*)*)/m)[1];
+        assert.match(gate, /No real person's memory, not even in a pilot, until\s+person-scoped consent, export, Forget and revocation are built and tested/);
+        assert.match(gate, /account\s+export and deletion \(ADR-033\) cover the items/);
+        const deletion = memory.text.match(/^- \*\*Deletion:\*\* (.*(?:\n {2}.*)*)/m)[1];
+        assert.match(deletion, /revoking the consent stops new writes at once and removes every item kept under it/);
+        assert.match(deletion, /and only that\s+person's/);
+    });
+
     await check('no price appears anywhere in the document', async () => {
         assert.ok(text);
         assert.doesNotMatch(text, /[$€£]\s*\d|\d\s*(?:USD|EUR|GBP|cents?)\b|\bper (?:GB|TB|month|request)\b/i);
