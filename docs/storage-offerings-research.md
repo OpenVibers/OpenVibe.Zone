@@ -47,6 +47,9 @@ So every entry below must keep that split: Zone holds records about a thing; Med
   matches). Media must add that check; Zone must not keep a second copy. Small records cost more requests than bytes.
   A collection's prefix belongs to it alone, and a prefix-scoped delete is a Media change, not a second Zone path.
 - **Gate:** a first real app (the first caller) uses it in a trial and its needs are written down.
+- **Trial:** [durable-collections-trial.md](durable-collections-trial.md). The first caller is the OpenVibe.Examples event
+  subscriber, which keeps its Events cursor in a local file. Not passed yet: Media's `PutObject` ignores `If-Match` and
+  `If-None-Match`, so the trial writes down the revision-checked write Media would have to add first.
 - **Status:** research only. Not built, not offered, not priced.
 
 ### 2. A consented memory connector, for tests only
@@ -96,4 +99,5 @@ So every entry below must keep that split: Zone holds records about a thing; Med
 
 ## Next
 
-The first step is the first-caller trial of durable collections (1). Each later entry waits for its own gate.
+The first-caller trial of durable collections (1) is written down in [durable-collections-trial.md](durable-collections-trial.md).
+Its next step is Media's revision-checked write; each later entry waits for its own gate.
