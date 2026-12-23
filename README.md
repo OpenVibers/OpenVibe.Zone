@@ -56,6 +56,9 @@ Zone never lists keys, never holds bytes and never counts.
   - the resource index, `GET /api/v1/resources` (`zone.resource.read`);
   - control, `POST /api/v1/resources/control` (`zone.resource.control`, action `delete`).
 
+Other storage and memory offerings (collections, a consented memory connector, expiring and locked zones) are
+research only: see [the shortlist](docs/storage-offerings-research.md). None is built, switched on or priced.
+
 ## Capabilities and API
 
 Base `https://openvibe.zone/api/v1` (`https://api.openvibe.zone/api/v1` is the same API). A caller is either:
@@ -124,7 +127,7 @@ migrations/              the schema
 AGPL-3.0, see LICENSE.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.484.0
-- openvibe-sdk: v0.226.0
-- openvibe-shared: v4.481.0
+- openvibe-contracts: v0.489.0
+- openvibe-sdk: v0.237.0
+- openvibe-shared: v4.487.0
 <!-- versions:end -->
