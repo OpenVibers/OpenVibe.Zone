@@ -75,7 +75,11 @@ function createApi(ctx) {
             // A bucket shared with this signed-in person opens its console record (never its keys or objects), for as long
             // as the person who shared it is in the project themselves (sharing.js asks Network each time).
             const subject = !write && req.principal && req.principal.kind === 'user' ? String(req.principal.requester).replace(/^user:/, '') : null;
-            if (subject && ctx.sharing && await ctx.sharing.canView({ subject }, row.id).catch(() => false)) return row;
+            // Network not answering about the list's person is an error (503), never "no such zone".
+            if (subject && ctx.sharing && await ctx.sharing.canView({ subject }, row.id).catch((e) => {
+                if (e instanceof ShareError && e.status < 500) return false;
+                throw e;
+            })) return row;
             // Another project's zone, and a production zone to a sandbox app, do not exist for this caller.
             if (err.code === 'zone.unknown_project' || err.code === 'zone.sandbox_only') throw new ZoneError(404, 'zone.unknown', 'no such zone');
             throw err;

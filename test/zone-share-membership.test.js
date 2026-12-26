@@ -7,12 +7,12 @@ const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
 
 (async () => {
-    let t, networkDown = false;
+    let t, networkDown = false, downFor = new Set();
     const media = {
         async provision() { return { applied: true }; },
         async report() { return null; },
         async memberRole(project, subject) {
-            if (networkDown) throw new Error('Network did not answer');
+            if (networkDown || downFor.has(subject)) throw new Error('Network did not answer');
             const m = t.network.state.members.get(project), p = t.network.state.projects.get(project);
             return m && p && !p.archived_at ? (m.get(subject) || null) : null;
         },
@@ -39,13 +39,62 @@ const { boot, check, done } = require('./helpers/boot');
         assert.deepStrictEqual(await shared(sam), [bucket]);
     });
 
-    await check('a member who may not change buckets does not change who sees one', async () => {
+    await check('a member who may not change buckets does not widen who sees one', async () => {
         members.set(eve.subject, 'viewer');
         assert.strictEqual(await read(eve, bucket), 200);
-        const r = await share(eve, bucket, { audience: 'private' });
+        const r = await share(eve, bucket, { audience: 'people', members: [...withSam.members, { subject: { type: 'user', id: mia.subject }, role: 'viewer' }] });
         assert.strictEqual(r.status, 403, r.text);
         assert.strictEqual(r.json().code, 'zone.not_admin');
         members.set(eve.subject, 'admin');
+    });
+
+    await check('... but the maker still takes access away: a list that counts is never one nobody can close', async () => {
+        members.set(eve.subject, 'viewer');
+        assert.strictEqual((await share(owen, bucket, { audience: 'private' })).status, 404, 'the project owner cannot change another person\'s list');
+        assert.strictEqual((await share(eve, bucket, { audience: 'people', members: [{ ...withSam.members[0], role: 'editor' }] })).status, 403, 'a role raised');
+        const removed = await share(eve, bucket, { audience: 'people', members: [] });
+        assert.strictEqual(removed.status, 200, removed.text);
+        assert.strictEqual(await read(sam, bucket), 404);
+        assert.strictEqual((await share(eve, bucket, withSam)).status, 403, 'putting somebody back is a widening');
+        const closed = await share(eve, bucket, { audience: 'private' });
+        assert.strictEqual(closed.status, 200, closed.text);
+        assert.strictEqual((await share(eve, bucket, { audience: 'people' })).status, 403, 'Only me back to Specific people');
+        members.set(eve.subject, 'admin');
+        assert.strictEqual((await share(eve, bucket, withSam)).status, 200);
+        assert.strictEqual(await read(sam, bucket), 200);
+    });
+
+    await check('two saves at once: one checked against the list before the other closed it never puts Sam back', async () => {
+        assert.strictEqual(await read(sam, bucket), 200);
+        members.set(eve.subject, 'viewer');
+        // The sheet sends back the ETag it was given (W/ behind gzip): the current one saves, an old one does not.
+        const etag = (await t.get(`/api/v1/zone/${bucket}/share`, { as: eve, headers: sheet })).headers.get('etag');
+        const echoed = await t.get(`/api/v1/zone/${bucket}/share`, { as: eve, method: 'PUT', json: withSam, headers: { ...sheet, 'if-match': `W/${etag}` } });
+        assert.strictEqual(echoed.status, 200, echoed.text);
+        assert.strictEqual((await t.get(`/api/v1/zone/${bucket}/share`, { as: eve, method: 'PUT', json: withSam, headers: { ...sheet, 'if-match': etag } })).status, 412, 'an old ETag');
+        // Hold the first save just after the guard has read the list, let the second close it, then let the first go on.
+        const db = t.ctx.s.db, many = db.many;
+        let reached, release;
+        const checked = new Promise((r) => { reached = r; }), gate = new Promise((r) => { release = r; });
+        db.many = async function (sql, ...rest) {
+            const out = await many.call(this, sql, ...rest);
+            if (/SELECT subject, role, expires_at FROM share_members/.test(String(sql))) { db.many = many; reached(); await gate; }
+            return out;
+        };
+        try {
+            const keep = share(eve, bucket, withSam);
+            await checked;
+            const closed = await share(eve, bucket, { audience: 'private', members: [] });
+            assert.strictEqual(closed.status, 200, closed.text);
+            release();
+            const late = await keep;
+            assert.strictEqual(late.status, 412, late.text);
+            assert.strictEqual(late.json().code, 'share.changed');
+            assert.strictEqual(await read(sam, bucket), 404, 'the late save did not put Sam back');
+            assert.strictEqual((await t.ctx.s.db.maybe('SELECT audience FROM shares WHERE resource_id = $1', [bucket])).audience, 'private');
+        } finally { db.many = many; release(); members.set(eve.subject, 'admin'); }
+        assert.strictEqual((await share(eve, bucket, withSam)).status, 200);
+        assert.strictEqual(await read(sam, bucket), 200);
     });
 
     await check('a bucket\'s list is handed only to an admin or owner of its project', async () => {
@@ -101,6 +150,18 @@ const { boot, check, done } = require('./helpers/boot');
         for (const who of [eve, sam]) assert.ok((await read(who, bucket)) >= 500);
         assert.strictEqual((await share(eve, bucket, withSam)).status, 503);
         networkDown = false;
+    });
+
+    await check('Network not answering about the maker alone is an error to the people on the list, never "no such zone"', async () => {
+        assert.strictEqual(await read(sam, bucket), 200);
+        downFor = new Set([eve.subject]);
+        const r = await t.get(`/api/v1/zones/${bucket}`, { as: sam });
+        assert.strictEqual(r.status, 503, r.text);
+        assert.strictEqual(r.json().code, 'share.identity_unavailable');
+        assert.strictEqual((await t.get(`/api/v1/zones/${bucket}/usage`, { as: sam })).status, 503);
+        assert.strictEqual(await read(mia, bucket), 200, 'a member of the project is not asked about the maker');
+        downFor = new Set();
+        assert.strictEqual(await read(sam, bucket), 200);
     });
 
     await t.close(); done();
