@@ -60,7 +60,7 @@ async function createApp(opts = {}) {
     const clients = opts.clients || createClients({ config, fetchImpl });
     const usage = createUsage({ s, log });
     // Sharing (openvibe-sdk/share): a bucket's share row, its people and the one access check for its console page.
-    const sharing = opts.sharing || createSharing({ db: s.db, config, fetchImpl, log });
+    const sharing = opts.sharing || createSharing({ db: s.db, config, fetchImpl, log, memberRole: (project, subject) => clients.memberRole(project, subject) });
     const zones = createZones({ s, clients, config, log, metering: usage, sharing });
     const mediaLimits = opts.mediaLimits || require('./zone/media-limits').createMediaLimits({ config, fetchImpl, log });
     // The account export and deletion (ADR-033, server/account-data.js): what Zone holds about a person, and the

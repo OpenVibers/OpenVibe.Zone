@@ -13,6 +13,10 @@
  *   - onAudienceChange   leaves the zone alone (a bucket is private storage: its access is its S3 keys), so only the share
  *                        row decides who may read its console page
  *   - onOwnerChange      moves zone_zones.created_by to the new owner
+ *   - memberRole         Network's answer to "is this person in the project, and as what" (zone/clients.js)
+ *
+ * The project decides, the list follows: a bucket's list counts only while the person it belongs to is still in
+ * the bucket's project. When they leave, it opens the bucket for nobody, them included (guardByProject below).
  *
  * A bucket is Only me. The sheet on it can name a teammate ("look at this before I hand over the
  * keys"); a bucket is never Everyone or a public link, because its objects are the project's, not
@@ -24,6 +28,8 @@ const { serviceAuth } = require('openvibe-contracts');
 const SERVICE = 'zone';
 const KIND = 'zone';
 const AUDIENCES = ['people', 'private'];
+/** Who changes a project's buckets, and so who changes a bucket's list. */
+const ADMIN = new Set(['admin', 'owner']);
 /** A bucket has no public audience: any narrowing or widening is Only me or the people on its list. */
 const TO_SDK = { public: 'private', unlisted: 'private', people: 'people', private: 'private' };
 const FROM_SDK = { public: 'private', link: 'private', people: 'people', private: 'private' };
@@ -38,7 +44,8 @@ function shareViewer(v) {
     return null;
 }
 
-function createSharing({ db, config, now = Date.now, fetchImpl = globalThis.fetch, log = console } = {}) {
+function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = globalThis.fetch, log = console } = {}) {
+    if (typeof memberRole !== 'function') throw new TypeError('sharing requires memberRole(project, subject)');
     // Zone has no generic outbox for arbitrary envelopes: share.* events go to Events with their own token.
     const eventsToken = config.events && config.events.url && config.oauth && config.oauth.clientSecret ? serviceAuth.createTokenClient({
         tokenUrl: `${String(config.networkInternalUrl || config.networkUrl).replace(/\/+$/, '')}/oauth/token`,
@@ -129,6 +136,58 @@ function createSharing({ db, config, now = Date.now, fetchImpl = globalThis.fetc
         return rawSetAudience(viewer, ref, audience);
     };
 
+    /** This person's role in the project, or null. Network not answering is an error, never a yes. */
+    async function roleIn(project, person) {
+        if (!person || person.type !== 'user') return null;
+        try { return await memberRole(project, person.id) || null; } catch (err) {
+            log.warn('[Sharing] project role not read:', err.message);
+            throw new ShareError(503, 'share.identity_unavailable', 'Network could not say who is in this project; try again in a moment');
+        }
+    }
+
+    /** The bucket behind a ref, with the person its list belongs to and that person's role in its project now. */
+    async function standing(ref) {
+        const row = ref && ref.service === SERVICE && ref.kind === KIND ? await db.maybe(`SELECT z.project_id, s.owner_subject FROM zone_zones z
+            JOIN shares s ON s.service = $1 AND s.kind = $2 AND s.resource_id = z.id WHERE z.id = $3`, [SERVICE, KIND, String(ref.id)]) : null;
+        return row ? { project: row.project_id, role: await roleIn(row.project_id, row.owner_subject) } : { project: null, role: null };
+    }
+
+    /**
+     * The project's membership comes before every answer the share row gives. One place, on the SDK's own object, so the
+     * share API, the console's fallback and "shared with me" cannot disagree.
+     */
+    function guardByProject() {
+        const hidden = () => { throw new ShareError(404, 'share.not_found', 'Not found'); };
+        for (const name of ['canView', 'canEdit']) {
+            const raw = shares[name];
+            shares[name] = async (viewer, ref) => ((await standing(ref)).role ? raw(viewer, ref) : false);
+        }
+        // Reading the sheet, asking for access and answering a transfer need the list's person to be in the project ...
+        for (const name of ['get', 'getWithRevision', 'requestAccess', 'decline']) {
+            const raw = shares[name];
+            shares[name] = async (viewer, ref, ...rest) => { if (!(await standing(ref)).role) hidden(); return raw(viewer, ref, ...rest); };
+        }
+        // ... changing it needs what changing the bucket needs, and only somebody who could change the bucket takes it over.
+        for (const name of ['update', 'setAudience', 'addMembers', 'removeMember', 'dismiss', 'transfer', 'cancel', 'accept']) {
+            const raw = shares[name];
+            shares[name] = async (viewer, ref, ...rest) => {
+                const { project, role } = await standing(ref);
+                if (!role) hidden();
+                const mine = await roleIn(project, viewer && viewer.subject);
+                if (!mine) hidden();
+                if (!ADMIN.has(mine)) throw new ShareError(403, 'zone.not_admin', 'Only an admin or owner of the project changes who sees its buckets');
+                return raw(viewer, ref, ...rest);
+            };
+        }
+        const rawShared = shares.sharedWithMe;
+        shares.sharedWithMe = async (viewer, opts) => {
+            const page = await rawShared(viewer, opts);
+            const stands = await Promise.all(page.items.map(async (item) => !!(await standing(item.ref)).role));
+            return { ...page, items: page.items.filter((_, i) => stands[i]) };
+        };
+    }
+    guardByProject();
+
     const sv = (viewer) => shareViewer(viewer);
     const at = (id) => refOf(id);
 
@@ -147,11 +206,15 @@ function createSharing({ db, config, now = Date.now, fetchImpl = globalThis.fetc
         if (apply) {
             // A bucket belongs to a project, but its Share sheet belongs to its maker (or transferee).
             // Never change the project's default buckets or a teammate's named buckets.
-            const rows = await db.many(`SELECT z.id FROM zone_zones z JOIN shares s
+            // A project they left, or no longer administer, keeps its buckets as they are.
+            const rows = await db.many(`SELECT z.id, z.project_id FROM zone_zones z JOIN shares s
                 ON s.service = $1 AND s.kind = $2 AND s.resource_id = z.id
                 WHERE s.owner_subject->>'type' = 'user' AND s.owner_subject->>'id' = $3
                   AND NOT z.is_default AND z.state NOT IN ('deleting', 'deleted') ORDER BY z.id`, [SERVICE, KIND, subject]);
+            const roles = new Map();
             for (const row of rows) {
+                if (!roles.has(row.project_id)) roles.set(row.project_id, await roleIn(row.project_id, { type: 'user', id: subject }));
+                if (!ADMIN.has(roles.get(row.project_id))) continue;
                 await shares.setAudience(sv({ subject }), at(row.id), audience);
                 applied++;
             }
