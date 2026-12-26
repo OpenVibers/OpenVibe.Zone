@@ -153,6 +153,34 @@ function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = glo
     }
 
     /**
+     * Does this change only take access away? The SDK's own rule for staff (store.js update): Only me, a removal, never an
+     * addition, a role raised or an expiry pushed out. The list's person may always do this while their list counts, so a
+     * list they can no longer widen is never one nobody can close.
+     */
+    async function onlyNarrows(name, ref, rest) {
+        if (['removeMember', 'dismiss', 'cancel'].includes(name)) return true;
+        if (name === 'setAudience') return rest[0] === 'private';
+        if (name !== 'update') return false;
+        const body = rest[0];
+        if (!body || typeof body !== 'object' || Array.isArray(body) || body.envelope !== undefined || body.envelope_ref !== undefined) return false;
+        const key = [SERVICE, KIND, String(ref.id)];
+        const row = await db.maybe('SELECT audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', key);
+        if (!row) return false;
+        if (body.audience !== undefined && body.audience !== 'private' && !(body.audience === 'people' && row.audience === 'people')) return false;
+        if (body.members === undefined) return true;
+        if (!Array.isArray(body.members)) return false;
+        const have = await db.many(`SELECT subject, role, expires_at FROM share_members WHERE service = $1 AND kind = $2 AND resource_id = $3
+            AND (expires_at IS NULL OR expires_at > $4)`, [...key, new Date(now()).toISOString()]);
+        return body.members.every((m) => {
+            if (!m || typeof m !== 'object' || !m.subject || typeof m.subject !== 'object') return false;
+            const cur = have.find((h) => h.subject && h.subject.type === m.subject.type && h.subject.id === m.subject.id);
+            if (!cur || (m.role !== cur.role && m.role !== 'viewer')) return false;
+            if (cur.expires_at == null) return true;
+            return m.expires_at != null && Date.parse(m.expires_at) <= new Date(cur.expires_at).getTime();
+        });
+    }
+
+    /**
      * The project's membership comes before every answer the share row gives. One place, on the SDK's own object, so the
      * share API, the console's fallback and "shared with me" cannot disagree.
      */
@@ -167,7 +195,8 @@ function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = glo
             const raw = shares[name];
             shares[name] = async (viewer, ref, ...rest) => { if (!(await standing(ref)).role) hidden(); return raw(viewer, ref, ...rest); };
         }
-        // ... changing it needs what changing the bucket needs, and only somebody who could change the bucket takes it over.
+        // ... widening it needs what changing the bucket needs, and only somebody who could change the bucket takes it over;
+        // taking access away needs only the list's own person (the SDK checks that), so a demoted maker can still close it.
         for (const name of ['update', 'setAudience', 'addMembers', 'removeMember', 'dismiss', 'transfer', 'cancel', 'accept']) {
             const raw = shares[name];
             shares[name] = async (viewer, ref, ...rest) => {
@@ -175,7 +204,7 @@ function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = glo
                 if (!role) hidden();
                 const mine = await roleIn(project, viewer && viewer.subject);
                 if (!mine) hidden();
-                if (!ADMIN.has(mine)) throw new ShareError(403, 'zone.not_admin', 'Only an admin or owner of the project changes who sees its buckets');
+                if (!ADMIN.has(mine) && !(await onlyNarrows(name, ref, rest))) throw new ShareError(403, 'zone.not_admin', 'Only an admin or owner of the project changes who sees its buckets');
                 return raw(viewer, ref, ...rest);
             };
         }
