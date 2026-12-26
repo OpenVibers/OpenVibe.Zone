@@ -156,6 +156,10 @@ function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = glo
      * Does this change only take access away? The SDK's own rule for staff (store.js update): Only me, a removal, never an
      * addition, a role raised or an expiry pushed out. The list's person may always do this while their list counts, so a
      * list they can no longer widen is never one nobody can close.
+     *
+     * A save judged against the list as it is now answers { revision }: the list it was judged against. The caller hands
+     * that revision to the SDK, which checks it inside its own transaction, so a save held up while another closed the
+     * list is refused (412), never applied to the list it would now widen.
      */
     async function onlyNarrows(name, ref, rest) {
         if (['removeMember', 'dismiss', 'cancel'].includes(name)) return true;
@@ -163,11 +167,15 @@ function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = glo
         if (name !== 'update') return false;
         const body = rest[0];
         if (!body || typeof body !== 'object' || Array.isArray(body) || body.envelope !== undefined || body.envelope_ref !== undefined) return false;
+        // Only me, or everybody off the list, narrows whatever the list is by the time it is written.
+        if ((body.audience === undefined || body.audience === 'private') && (body.members === undefined || (Array.isArray(body.members) && !body.members.length))) return true;
         const key = [SERVICE, KIND, String(ref.id)];
-        const row = await db.maybe('SELECT audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', key);
+        // The revision first: anything that changes the list after this read moves it, and the SDK then refuses the save.
+        const row = await db.maybe('SELECT audience, revision FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', key);
         if (!row) return false;
+        const judged = { revision: row.revision };
         if (body.audience !== undefined && body.audience !== 'private' && !(body.audience === 'people' && row.audience === 'people')) return false;
-        if (body.members === undefined) return true;
+        if (body.members === undefined) return judged;
         if (!Array.isArray(body.members)) return false;
         const have = await db.many(`SELECT subject, role, expires_at FROM share_members WHERE service = $1 AND kind = $2 AND resource_id = $3
             AND (expires_at IS NULL OR expires_at > $4)`, [...key, new Date(now()).toISOString()]);
@@ -177,7 +185,7 @@ function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = glo
             if (!cur || (m.role !== cur.role && m.role !== 'viewer')) return false;
             if (cur.expires_at == null) return true;
             return m.expires_at != null && Date.parse(m.expires_at) <= new Date(cur.expires_at).getTime();
-        });
+        }) && judged;
     }
 
     /**
@@ -204,8 +212,14 @@ function createSharing({ db, config, memberRole, now = Date.now, fetchImpl = glo
                 if (!role) hidden();
                 const mine = await roleIn(project, viewer && viewer.subject);
                 if (!mine) hidden();
-                if (!ADMIN.has(mine) && !(await onlyNarrows(name, ref, rest))) throw new ShareError(403, 'zone.not_admin', 'Only an admin or owner of the project changes who sees its buckets');
-                return raw(viewer, ref, ...rest);
+                if (ADMIN.has(mine)) return raw(viewer, ref, ...rest);
+                const narrows = await onlyNarrows(name, ref, rest);
+                if (!narrows) throw new ShareError(403, 'zone.not_admin', 'Only an admin or owner of the project changes who sees its buckets');
+                if (narrows.revision === undefined) return raw(viewer, ref, ...rest);
+                // Written only to the list it was judged against: the SDK compares this revision under its row lock.
+                const opts = rest[1] || {}, judged = `"${narrows.revision}"`;
+                if (opts.ifMatch !== undefined && String(opts.ifMatch).trim().replace(/^W\//, '') !== judged) throw new ShareError(412, 'share.changed', 'Sharing changed; reload and try again');
+                return raw(viewer, ref, rest[0], { ...opts, ifMatch: judged });
             };
         }
         const rawShared = shares.sharedWithMe;

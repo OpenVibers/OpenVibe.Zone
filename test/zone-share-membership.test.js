@@ -64,6 +64,39 @@ const { boot, check, done } = require('./helpers/boot');
         assert.strictEqual(await read(sam, bucket), 200);
     });
 
+    await check('two saves at once: one checked against the list before the other closed it never puts Sam back', async () => {
+        assert.strictEqual(await read(sam, bucket), 200);
+        members.set(eve.subject, 'viewer');
+        // The sheet sends back the ETag it was given (W/ behind gzip): the current one saves, an old one does not.
+        const etag = (await t.get(`/api/v1/zone/${bucket}/share`, { as: eve, headers: sheet })).headers.get('etag');
+        const echoed = await t.get(`/api/v1/zone/${bucket}/share`, { as: eve, method: 'PUT', json: withSam, headers: { ...sheet, 'if-match': `W/${etag}` } });
+        assert.strictEqual(echoed.status, 200, echoed.text);
+        assert.strictEqual((await t.get(`/api/v1/zone/${bucket}/share`, { as: eve, method: 'PUT', json: withSam, headers: { ...sheet, 'if-match': etag } })).status, 412, 'an old ETag');
+        // Hold the first save just after the guard has read the list, let the second close it, then let the first go on.
+        const db = t.ctx.s.db, many = db.many;
+        let reached, release;
+        const checked = new Promise((r) => { reached = r; }), gate = new Promise((r) => { release = r; });
+        db.many = async function (sql, ...rest) {
+            const out = await many.call(this, sql, ...rest);
+            if (/SELECT subject, role, expires_at FROM share_members/.test(String(sql))) { db.many = many; reached(); await gate; }
+            return out;
+        };
+        try {
+            const keep = share(eve, bucket, withSam);
+            await checked;
+            const closed = await share(eve, bucket, { audience: 'private', members: [] });
+            assert.strictEqual(closed.status, 200, closed.text);
+            release();
+            const late = await keep;
+            assert.strictEqual(late.status, 412, late.text);
+            assert.strictEqual(late.json().code, 'share.changed');
+            assert.strictEqual(await read(sam, bucket), 404, 'the late save did not put Sam back');
+            assert.strictEqual((await t.ctx.s.db.maybe('SELECT audience FROM shares WHERE resource_id = $1', [bucket])).audience, 'private');
+        } finally { db.many = many; release(); members.set(eve.subject, 'admin'); }
+        assert.strictEqual((await share(eve, bucket, withSam)).status, 200);
+        assert.strictEqual(await read(sam, bucket), 200);
+    });
+
     await check('a bucket\'s list is handed only to an admin or owner of its project', async () => {
         const offer = async (to) => {
             const r = await t.get(`/api/v1/zone/${second}/share/transfer`, { as: eve, method: 'POST', json: { to: { type: 'user', id: to.subject } }, headers: sheet });
