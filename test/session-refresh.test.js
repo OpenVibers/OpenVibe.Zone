@@ -1,0 +1,50 @@
+'use strict';
+/**
+ * A refresh token Network will not take again is cleared once it says so, so the next request does not send it to
+ * Network's token endpoint again. A Network that does not answer clears nothing: the session comes back with it.
+ */
+const assert = require('assert');
+const { boot, check, done } = require('./helpers/boot');
+
+(async () => {
+    const s = await boot();
+    const ada = s.network.addUser('ada');
+    const cookies = (res) => res.headers.getSetCookie();
+    const cleared = (res, name, path) => cookies(res).some((c) => c.startsWith(`${name}=;`) && /Expires=Thu, 01 Jan 1970/i.test(c) && new RegExp(`Path=${path}(;|$)`, 'i').test(c));
+    const grants = () => s.network.tokenRequests.filter((r) => r.grant_type === 'refresh_token').length;
+
+    await check('a refresh token Network refuses is cleared on its own path (ov_refresh on /auth)', async () => {
+        const before = grants();
+        const res = await s.get('/auth/me', { cookie: 'ov_refresh=rt_refused' });
+        assert.strictEqual(res.status, 401, res.text);
+        assert.strictEqual(grants() - before, 1, 'Network was asked once');
+        assert.ok(cleared(res, 'ov_refresh', '/auth'), cookies(res).join(' | '));
+        assert.ok(cleared(res, 'zone_rt', '/'), cookies(res).join(' | '));
+    });
+
+    await check('the old zone_rt cookie Network refuses is cleared on /, from any page', async () => {
+        const res = await s.get('/', { cookie: 'zone_rt=rt_refused_old' });
+        assert.strictEqual(res.status, 200);
+        assert.ok(cleared(res, 'zone_rt', '/'), cookies(res).join(' | '));
+    });
+
+    await check('when Network does not answer, the refresh cookie stays for the next try', async () => {
+        s.network.state.refresh.set('rt_kept', ada);
+        s.network.setDown(true);
+        try {
+            const res = await s.get('/auth/me', { cookie: 'ov_refresh=rt_kept' });
+            assert.ok(!cookies(res).some((c) => /^(ov_refresh|zone_rt)=/.test(c)), cookies(res).join(' | '));
+        } finally { s.network.setDown(false); }
+    });
+
+    await check('a refresh token Network takes still signs the person in with a new one', async () => {
+        const res = await s.get('/auth/navbar-token', { cookie: 'ov_refresh=rt_kept' });
+        assert.strictEqual(res.status, 200, res.text);
+        assert.ok(res.json().token, 'the refreshed session is the person\'s');
+        assert.ok(cookies(res).some((c) => /^ov_refresh=rt_[0-9a-f]+;.*Path=\/auth/i.test(c)), cookies(res).join(' | '));
+        assert.ok(!cleared(res, 'ov_refresh', '/auth'));
+    });
+
+    await s.close();
+    done();
+})();

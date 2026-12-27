@@ -136,7 +136,15 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
         const rt = c[COOKIES.refresh] || c[REFRESH_COOKIE];
         if (!rt) return null;
         let data = null;
-        try { data = await sso.tokenGrant({ grant_type: 'refresh_token', refresh_token: rt }); } catch { return null; }
+        try { data = await sso.tokenGrant({ grant_type: 'refresh_token', refresh_token: rt }); } catch (err) {
+            // Network answered and will not take this refresh token again (revoked, run out, reused): clear it, so the
+            // next request does not post it once more. Network not answering, or refusing this site's client, keeps it.
+            if (err && err.status === 400 && err.error === 'invalid_grant') {
+                res.clearCookie(COOKIES.refresh, { path: '/auth' });
+                res.clearCookie(REFRESH_COOKIE, { path: '/' });
+            }
+            return null;
+        }
         if (!data || !data.access_token) return null;
         const claims = await sso.verify(data.access_token);
         if (!claims) return null;

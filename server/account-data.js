@@ -33,6 +33,15 @@ async function extraErase(t, subjects) {
         await t.exec("DELETE FROM share_members WHERE service = $1 AND subject->>'id' = $2", ['zone', subject]);
         await t.exec("DELETE FROM share_access_requests WHERE service = $1 AND subject->>'id' = $2", ['zone', subject]);
         await t.exec("DELETE FROM share_transfers WHERE service = $1 AND (from_subject->>'id' = $2 OR to_subject->>'id' = $2)", ['zone', subject]);
+        // The shares they own go, so everything that hangs on those shares goes first: the teammates on the list, the
+        // requests other people made and any transfer of them. Each of these points at its share by key (0005), so a
+        // row left behind would refuse the delete and no part of the erasure would happen.
+        const owned = "SELECT service, kind, resource_id FROM shares WHERE service = $1 AND owner_subject->>'id' = $2";
+        // Held until the erasure commits: a member or request added meanwhile waits, then finds no share to point at.
+        await t.many(`${owned} FOR UPDATE`, ['zone', subject]);
+        for (const table of ['share_members', 'share_access_requests', 'share_transfers']) {
+            await t.exec(`DELETE FROM ${table} WHERE (service, kind, resource_id) IN (${owned})`, ['zone', subject]);
+        }
         await t.exec("DELETE FROM shares WHERE service = $1 AND owner_subject->>'id' = $2", ['zone', subject]);
         // A bucket stays with its project; its maker's id is the only thing about them left on it.
         await t.exec('UPDATE zone_zones SET created_by = NULL WHERE created_by = $1', [subject]);
