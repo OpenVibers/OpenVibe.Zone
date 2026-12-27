@@ -230,6 +230,9 @@ function createApi(ctx) {
             return res.json(typeof seen.response === 'string' ? JSON.parse(seen.response) : seen.response);
         }
         const answer = await decide(request);
+        // Only a final answer is kept for the key. A 'failed' one (Network or Media could not be asked; nothing was
+        // changed) is returned unstored, so the same key's retry decides again; a zone already deleting then says done.
+        if (answer.state !== 'done' && answer.state !== 'refused') return res.json(answer);
         await ctx.s.db.exec(`INSERT INTO zone_control_log (caller, project_id, idempotency_key, digest, response, created_at)
             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`, [caller, request.project_id, request.idempotency_key, digest, JSON.stringify(answer), ctx.s.now()]);
         res.json(answer);

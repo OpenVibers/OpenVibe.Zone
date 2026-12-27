@@ -68,5 +68,17 @@ const LIMITS = [
         const empty = createMediaLimits({ config: { media: { internalUrl: 'http://media.test' } }, fetchImpl: async () => { throw new Error('refused'); }, log: {} });
         assert.strictEqual((await empty.get()).size, 0, 'never answered: nothing');
     });
+    await check('media-limits: while Media has never answered, it is asked again only after the TTL', async () => {
+        let t = 0, calls = 0;
+        const ml = createMediaLimits({ config: { media: { internalUrl: 'http://media.test' } }, fetchImpl: async () => { calls++; throw new Error('refused'); }, now: () => t, log: {} });
+        assert.strictEqual((await ml.get()).size, 0);
+        t += 1000;
+        assert.strictEqual((await ml.get()).size, 0);
+        assert.strictEqual((await ml.get()).size, 0);
+        assert.strictEqual(calls, 1, 'one call to Media within the TTL');
+        t += TTL_MS;
+        await ml.get();
+        assert.strictEqual(calls, 2, 'and one more after it');
+    });
     done();
 })().catch((err) => { console.error(err); process.exit(1); });

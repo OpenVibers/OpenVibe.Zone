@@ -204,6 +204,17 @@ ${projects.length ? html`<ul class="zn-cards">${projects.map((p) => html`<li cla
     });
 
     // ── One project ──────────────────────────────────────────
+    const secretBox = (secret) => html`<div class="zn-secret" role="alert"><h2>Your new key</h2><p>Copy the secret now: it is shown only once.</p>
+<dl><dt>Access key id</dt><dd><code>${secret.key.id}</code></dd><dt>Secret access key</dt><dd><code>${secret.secret}</code></dd><dt>Endpoint</dt><dd><code>${s3}</code> (path style, region <code>us-east-1</code>)</dd></dl></div>`;
+    /** A key was just issued but the project page cannot be drawn: the notice and the one-time secret still show. */
+    const issuedPage = (req, res, project, { notice, secret }) => page(req, res, {
+        title: 'Your new key', cache: null,
+        body: html`<nav class="crumbs" aria-label="Breadcrumbs"><a href="/projects">Your projects</a> / <a href="/p/${project}">${project}</a></nav>
+<h1>Your new key</h1>
+${notice ? html`<p class="zn-notice" role="status">${notice}</p>` : ''}
+${secretBox(secret)}
+<p class="zn-muted">The rest of the project could not be shown just now. <a href="/p/${project}">Open the project</a> after you copy the secret.</p>`,
+    });
     async function projectView(req, res, project, { notice = null, secret = null, error = null } = {}) {
         const me = person(req);
         if (!me) return signInPage(req, res, `/p/${project}`);
@@ -213,6 +224,7 @@ ${projects.length ? html`<ul class="zn-cards">${projects.map((p) => html`<li cla
             projects = await clients.projectsOf(me.token);
             role = await clients.memberRole(project, me.subject);
         } catch (err) {
+            if (secret) return issuedPage(req, res, project, { notice, secret });
             return page(req, res, { title: 'Project', body: html`<h1>Project</h1><p class="zn-error">Network could not be asked about this project (${err.message}). Try again in a moment.</p>` }, 503);
         }
         const p = projects.find((x) => x.id === project);
@@ -284,8 +296,7 @@ ${keys.length ? html`<div class="zn-scroll" tabindex="0" role="region" aria-labe
 <h1>${p.name}</h1>
 ${notice ? html`<p class="zn-notice" role="status">${notice}</p>` : ''}
 ${error ? html`<p class="zn-error" role="alert">${error}</p>` : ''}
-${secret ? html`<div class="zn-secret" role="alert"><h2>Your new key</h2><p>Copy the secret now: it is shown only once.</p>
-<dl><dt>Access key id</dt><dd><code>${secret.key.id}</code></dd><dt>Secret access key</dt><dd><code>${secret.secret}</code></dd><dt>Endpoint</dt><dd><code>${s3}</code> (path style, region <code>us-east-1</code>)</dd></dl></div>` : ''}
+${secret ? secretBox(secret) : ''}
 ${envs.map(envSection)}
 ${admin ? html`<section class="zn-section" aria-labelledby="zn-share-default"><h2 id="zn-share-default">New bucket sharing</h2>
 <p>This controls who can open the bucket's console record. Storage access still uses your project's S3 keys. Specific people can be named on each bucket's Share sheet.</p>
@@ -312,7 +323,12 @@ ${keysSection}
                 const role = await clients.memberRole(project, me.subject);
                 if (!ADMIN.has(role)) return page(req, res, { title: 'Refused', body: html`<h1>Refused</h1><p>Only an admin or owner of this project changes its zones and keys.</p>` }, 403);
                 const out = await fn(req, me, project);
-                return await projectView(req, res, project, out);
+                if (!out || !out.secret) return await projectView(req, res, project, out);
+                // The key exists now: no failure while redrawing may lose its secret.
+                try { return await projectView(req, res, project, out); } catch (err) {
+                    if (res.headersSent) throw err;
+                    return issuedPage(req, res, project, out);
+                }
             } catch (err) {
                 if (err instanceof ZoneError || err instanceof ClientError || err instanceof ShareError) return await projectView(req, res, project, { error: err.detail || err.message });
                 throw err;

@@ -244,6 +244,44 @@ function fakeMedia(network) {
         assert.strictEqual(r.status, 403, 'the index needs zone.resource.read');
     });
 
+    check('Services: a delete Network could not answer is not kept, so the same key\'s retry deletes the zone', async () => {
+        const svc = t.network.serviceToken('services', ['zone.resource.control']);
+        let r = await t.get(`/api/v1/projects/${project}/zones`, { as: owner, json: { env: 'production', name: 'retry' }, headers: same });
+        assert.strictEqual(r.status, 201, r.text);
+        const zone = r.json();
+        const req = { project_id: project, resource: zone.ovrn, action: 'delete', on_behalf_of: { type: 'user', id: owner.subject }, idempotency_key: 'ctl-retry-00001' };
+        const memberRole = media.memberRole;
+        media.memberRole = async () => { throw new Error('network down'); };
+        try {
+            r = await t.get('/api/v1/resources/control', { bearer: svc, json: req });
+        } finally { media.memberRole = memberRole; }
+        assert.deepStrictEqual([r.json().state, r.json().problem.code], ['failed', 'identity.unavailable'], r.text);
+        assert.strictEqual((await t.get(`/api/v1/zones/${zone.id}`, { as: owner })).json().state, 'active', 'nothing was changed');
+        r = await t.get('/api/v1/resources/control', { bearer: svc, json: req });
+        assert.deepStrictEqual([r.json().state, r.json().result && r.json().result.status], ['done', 'deleting'], r.text);
+        assert.strictEqual((await t.get(`/api/v1/zones/${zone.id}`, { as: owner })).json().state, 'deleting', 'the retry deleted it');
+        const again = await t.get('/api/v1/resources/control', { bearer: svc, json: req });
+        assert.deepStrictEqual(again.json(), r.json(), 'the done answer is the one kept');
+    });
+
+    check('the console: a new key\'s secret still shows when the project page cannot be redrawn', async () => {
+        const issue = (name) => t.get(`/p/${project}/keys`, { as: owner, form: { env: 'production', name, permissions: 'read' }, headers: same });
+        const projectsOf = media.projectsOf;
+        media.projectsOf = async () => { throw new Error('network down'); };
+        let r;
+        try { r = await issue('while-network-down'); } finally { media.projectsOf = projectsOf; }
+        const key = media.keys[media.keys.length - 1];
+        assert.strictEqual(r.status, 200, r.text.slice(0, 400));
+        assert.ok(r.text.includes('Key while-network-down is issued.') && r.text.includes(key.id) && r.text.includes('S'.repeat(40)), 'the notice, the key id and the secret');
+        const ensureDefault = t.ctx.zones.ensureDefault;
+        t.ctx.zones.ensureDefault = async () => { throw new Error('database gone'); };
+        try { r = await issue('while-db-down'); } finally { t.ctx.zones.ensureDefault = ensureDefault; }
+        assert.strictEqual(r.status, 200, r.text.slice(0, 400));
+        assert.ok(r.text.includes('Key while-db-down is issued.') && r.text.includes(media.keys[media.keys.length - 1].id) && r.text.includes('S'.repeat(40)), 'also when the redraw itself fails');
+        r = await t.get(`/p/${project}`, { as: owner });
+        assert.ok(!r.text.includes('S'.repeat(40)), 'and the secret is on no other page');
+    });
+
     check('the console: projects, zones, a key whose secret is shown once, and same-origin forms', async () => {
         let r = await t.get('/projects', { as: owner });
         assert.ok(r.status === 200 && r.text.includes('Shop') && r.text.includes(`/p/${project}`), r.text.slice(0, 400));
