@@ -264,6 +264,29 @@ function fakeMedia(network) {
         assert.deepStrictEqual(again.json(), r.json(), 'the done answer is the one kept');
     });
 
+    check('Services: a failed answer the previous release kept does not hold the same key\'s retry back', async () => {
+        const svc = t.network.serviceToken('services', ['zone.resource.control']);
+        let r = await t.get(`/api/v1/projects/${project}/zones`, { as: owner, json: { env: 'production', name: 'kept-failed' }, headers: same });
+        assert.strictEqual(r.status, 201, r.text);
+        const zone = r.json();
+        const req = { project_id: project, resource: zone.ovrn, action: 'delete', on_behalf_of: { type: 'user', id: owner.subject }, idempotency_key: 'ctl-kept-failed-1' };
+        // The release before this one kept every answer, a 'failed' one too, with the digest of its request.
+        const crypto = require('crypto');
+        const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]`
+            : v && typeof v === 'object' ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v));
+        const digest = crypto.createHash('sha256').update(canonical({ ...req, idempotency_key: undefined })).digest('hex');
+        const old = { action: 'delete', resource: zone.ovrn, state: 'failed', at: new Date().toISOString(), problem: { code: 'identity.unavailable', status: 503 } };
+        await t.ctx.s.db.exec(`INSERT INTO zone_control_log (caller, project_id, idempotency_key, digest, response, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+            ['service:services', project, req.idempotency_key, digest, JSON.stringify(old), Date.now()]);
+        r = await t.get('/api/v1/resources/control', { bearer: svc, json: req });
+        assert.deepStrictEqual([r.json().state, r.json().result && r.json().result.status], ['done', 'deleting'], r.text);
+        assert.strictEqual((await t.get(`/api/v1/zones/${zone.id}`, { as: owner })).json().state, 'deleting', 'the retry deleted it');
+        const again = await t.get('/api/v1/resources/control', { bearer: svc, json: req });
+        assert.deepStrictEqual(again.json(), r.json(), 'the done answer replaced the failed one');
+        r = await t.get('/api/v1/resources/control', { bearer: svc, json: { ...req, action: 'suspend' } });
+        assert.strictEqual(r.status, 409, 'the key still belongs to its own request');
+    });
+
     check('the console: a new key\'s secret still shows when the project page cannot be redrawn', async () => {
         const issue = (name) => t.get(`/p/${project}/keys`, { as: owner, form: { env: 'production', name, permissions: 'read' }, headers: same });
         const projectsOf = media.projectsOf;
