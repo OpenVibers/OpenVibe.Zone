@@ -1,7 +1,8 @@
 'use strict';
 /**
  * A refresh token Network will not take again is cleared once it says so, so the next request does not send it to
- * Network's token endpoint again. A Network that does not answer clears nothing: the session comes back with it.
+ * Network's token endpoint again. A Network that does not answer clears nothing: the session comes back with it. Nor
+ * does the loser of a refresh race (Network: "Refresh token already used"), nor a 400 that is not Network's own JSON.
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
@@ -43,6 +44,45 @@ const { boot, check, done } = require('./helpers/boot');
         assert.ok(res.json().token, 'the refreshed session is the person\'s');
         assert.ok(cookies(res).some((c) => /^ov_refresh=rt_[0-9a-f]+;.*Path=\/auth/i.test(c)), cookies(res).join(' | '));
         assert.ok(!cleared(res, 'ov_refresh', '/auth'));
+    });
+
+    const setsRefresh = (res) => cookies(res).some((c) => /^ov_refresh=rt_[0-9a-f]+;.*Path=\/auth/i.test(c));
+    const touchesRefresh = (res) => cookies(res).some((c) => /^(ov_refresh|zone_rt)=/.test(c));
+
+    await check('two requests with the same refresh cookie at once: the winner gets the new token, the loser clears nothing', async () => {
+        s.network.state.refresh.set('rt_race', ada);
+        const before = grants();
+        const [one, two] = await Promise.all([
+            s.get('/auth/navbar-token', { cookie: 'ov_refresh=rt_race' }),
+            s.get('/auth/navbar-token', { cookie: 'ov_refresh=rt_race' }),
+        ]);
+        assert.strictEqual(grants() - before, 2, 'both asked Network');
+        const [won, lost] = setsRefresh(one) ? [one, two] : [two, one];
+        assert.ok(setsRefresh(won), `one of them rotated: ${cookies(one).join(' | ')} / ${cookies(two).join(' | ')}`);
+        assert.ok(!setsRefresh(lost), 'Network rotates a token once');
+        // The loser's answer may land after the winner's Set-Cookie: a clear here would delete the new 30-day token.
+        assert.ok(!touchesRefresh(lost), cookies(lost).join(' | '));
+    });
+
+    await check('a refresh token Network calls "already used" (it lost a race a moment ago) is not cleared', async () => {
+        s.network.state.refresh.set('rt_used', ada);
+        const first = await s.get('/', { cookie: 'ov_refresh=rt_used' });
+        assert.strictEqual(first.status, 200);
+        const res = await s.get('/auth/me', { cookie: 'ov_refresh=rt_used' });
+        assert.strictEqual(res.status, 401, res.text);
+        assert.ok(!touchesRefresh(res), cookies(res).join(' | '));
+    });
+
+    await check('a 400 that is not Network\'s JSON (a proxy\'s HTML page) does not clear a live cookie', async () => {
+        s.network.state.refresh.set('rt_live', ada);
+        s.network.state.tokenHtml400 = true;
+        try {
+            const res = await s.get('/auth/me', { cookie: 'ov_refresh=rt_live' });
+            assert.strictEqual(res.status, 401, res.text);
+            assert.ok(!touchesRefresh(res), cookies(res).join(' | '));
+        } finally { s.network.state.tokenHtml400 = false; }
+        const back = await s.get('/auth/navbar-token', { cookie: 'ov_refresh=rt_live' });
+        assert.strictEqual(back.status, 200, 'the kept cookie still signs the person in');
     });
 
     await s.close();

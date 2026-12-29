@@ -58,6 +58,8 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
     const st = {
         users: new Map(), byUsername: new Map(), projects: new Map(), members: new Map(), apps: new Map(), creds: new Map(),
         grants: new Map(), quotas: new Map(), usage: new Map(), audit: [], codes: new Map(), refresh: new Map(),
+        // A refresh token rotated a moment ago → when; presented again inside Network's grace it is "already used".
+        rotatedRefresh: new Map(), tokenHtml400: false,
         catalog: null, down: false, requests: [], tokenRequests: [], exportTokens: [], exportTtl: 300,
         // ADR-033: the account export parts a service posts back, and the deletion confirmations it sends.
         accountParts: [], accountConfirmations: [],
@@ -265,6 +267,8 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
             const ct = String(req.headers['content-type'] || '');
             const body = ct.includes('json') ? JSON.parse(raw.toString('utf8') || '{}') : Object.fromEntries(new URLSearchParams(raw.toString('utf8')));
             st.tokenRequests.push({ grant_type: body.grant_type, client_id: body.client_id, audience: body.audience, scope: body.scope });
+            // A proxy in front of Network answering on its behalf: an HTML 400, not Network's JSON.
+            if (st.tokenHtml400) { res.writeHead(400, { 'Content-Type': 'text/html' }); return res.end('<html><body>400 Bad Request</body></html>'); }
             if (body.client_id === 'zone') {
                 if (body.client_secret !== 'zone-secret') return json(401, { error: 'invalid_client', error_description: 'bad client secret' });
                 if (body.grant_type === 'authorization_code') {
@@ -279,8 +283,12 @@ async function startNetwork({ sandboxAudiences = ['openvibe.events', 'openvibe.m
                 }
                 if (body.grant_type === 'refresh_token') {
                     const user = st.refresh.get(body.refresh_token);
+                    // As Network (server/auth/refresh-tokens.js): the same token again within 10 s lost a race.
+                    const rotatedAt = st.rotatedRefresh.get(body.refresh_token);
+                    if (!user && rotatedAt && Date.now() - rotatedAt <= 10_000) return json(400, { error: 'invalid_grant', error_description: 'Refresh token already used' });
                     if (!user) return json(400, { error: 'invalid_grant', error_description: 'refresh token rejected' });
                     st.refresh.delete(body.refresh_token);
+                    st.rotatedRefresh.set(body.refresh_token, Date.now());
                     const rt = `rt_${crypto.randomBytes(12).toString('hex')}`;
                     st.refresh.set(rt, user);
                     return json(200, { access_token: userToken(user), refresh_token: rt, token_type: 'Bearer' });

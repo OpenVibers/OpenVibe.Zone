@@ -128,6 +128,22 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
     };
 
     /**
+     * Network answered and will not take this refresh token again (revoked, run out, reused after its grace): the cookie
+     * is cleared, so the next request does not post it once more. Kept in every other case:
+     * - "Refresh token already used" is the loser of a race: two tabs, or a click during a slow page, sent the same
+     *   cookie and the other request already rotated it (OpenVibe.Network server/auth/refresh-tokens.js). Its answer
+     *   can land after the winner's Set-Cookie, and clearing would then delete the new 30-day token;
+     * - no error_description: the SDK names any 4xx without Network's JSON body invalid_grant, so a proxy's HTML 400
+     *   would otherwise clear a live cookie (Network always says why it refuses a grant);
+     * - Network not answering, or refusing this site's client.
+     */
+    function refusedForGood(err) {
+        if (!err || err.status !== 400 || err.error !== 'invalid_grant') return false;
+        if (typeof err.error_description !== 'string' || !err.error_description) return false;
+        return err.error_description !== 'Refresh token already used';
+    }
+
+    /**
      * The access token expired (or is gone) but the refresh token is still there: rotate it and write the SDK's own
      * cookies, the same names and options the SDK uses. The old cookies are cleared.
      */
@@ -137,9 +153,7 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
         if (!rt) return null;
         let data = null;
         try { data = await sso.tokenGrant({ grant_type: 'refresh_token', refresh_token: rt }); } catch (err) {
-            // Network answered and will not take this refresh token again (revoked, run out, reused): clear it, so the
-            // next request does not post it once more. Network not answering, or refusing this site's client, keeps it.
-            if (err && err.status === 400 && err.error === 'invalid_grant') {
+            if (refusedForGood(err)) {
                 res.clearCookie(COOKIES.refresh, { path: '/auth' });
                 res.clearCookie(REFRESH_COOKIE, { path: '/' });
             }

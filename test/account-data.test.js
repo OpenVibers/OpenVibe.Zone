@@ -9,7 +9,7 @@ const assert = require('assert');
 const { uncovered } = require('openvibe-sdk/account-data');
 const { signDeliveryHeaders } = require('openvibe-sdk/events');
 const { boot, check, done } = require('./helpers/boot');
-const { TABLES } = require('../server/account-data');
+const { TABLES, extraErase } = require('../server/account-data');
 
 const SECRET = `whsec_${'fixture'.repeat(6)}`;
 const A = 'usr_01JZ0000000000000000000AAA';
@@ -17,6 +17,8 @@ const B = 'usr_01JZ0000000000000000000BBB';
 const C = 'usr_01JZ0000000000000000000CCC';
 const D = 'usr_01JZ0000000000000000000DDD';
 const DEL_C = 'del_01JZ0000000000000000000DEC';
+const E = 'usr_01JZ0000000000000000000EEE';
+const F = 'usr_01JZ0000000000000000000FFF';
 const EXP = 'exp_01JZ0000000000000000000EXP';
 const DEL = 'del_01JZ0000000000000000000DEX';
 
@@ -96,6 +98,36 @@ const ev = (id, type, payload) => ({ event_id: id, event_type: type, source: 'ne
             assert.strictEqual(await on('shares', others), 1, 'Bo\'s share stays');
             assert.strictEqual(await on('share_members', others), 1, 'Dee stays on Bo\'s list');
             assert.strictEqual(await on('share_access_requests', others), 1, 'Dee\'s request to Bo stays');
+        });
+
+        await check('an erasure locks every share the person is on, in key order, before it touches a sharing row', async () => {
+            // Eve owns S with Fay on the list and a transfer to Fay; Fay owns T with Eve on the list. Erasing both at once
+            // deadlocked when each took member or transfer rows first and a share after: each took a row the other needed.
+            const S = 'zon_01JZ0000000000000000000E01', T = 'zon_01JZ0000000000000000000F01';
+            const user = (id) => JSON.stringify({ type: 'user', id });
+            await db.exec("INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('zone', 'zone', $1, $2, 'people'), ('zone', 'zone', $3, $4, 'people')", [S, user(E), T, user(F)]);
+            await db.exec("INSERT INTO share_members (service, kind, resource_id, subject, role, added_by, added_at) VALUES ('zone', 'zone', $1, $2, 'viewer', $3, now()), ('zone', 'zone', $4, $5, 'viewer', $6, now())", [S, user(F), user(E), T, user(E), user(F)]);
+            await db.exec("INSERT INTO share_transfers (id, service, kind, resource_id, from_subject, to_subject, requested_at, expires_at, state) VALUES (gen_random_uuid(), 'zone', 'zone', $1, $2, $3, now(), now() + interval '7 days', 'pending')", [S, user(E), user(F)]);
+
+            const statements = [];
+            let locked = null;
+            await db.tx(async (tx) => {
+                const rec = {
+                    many: async (sql, params) => { statements.push(sql); const rows = await tx.many(sql, params); if (/FOR UPDATE/.test(sql) && !locked) locked = rows; return rows; },
+                    exec: (sql, params) => { statements.push(sql); return tx.exec(sql, params); },
+                    value: (sql, params) => { statements.push(sql); return tx.value(sql, params); },
+                };
+                await extraErase(rec, [F]);
+            });
+            const touchesShares = (sql) => /\b(shares|share_members|share_access_requests|share_transfers)\b/.test(sql);
+            const first = statements.find(touchesShares);
+            assert.ok(/FOR UPDATE/.test(first) && /ORDER BY service, kind, resource_id/.test(first), `the first sharing statement locks the shares in key order: ${first}`);
+            assert.deepStrictEqual(locked.map((r) => r.resource_id), [S, T], 'Eve\'s share Fay is on and Fay\'s own, in key order');
+            const on = (table, id) => db.value(`SELECT COUNT(*)::int FROM ${table} WHERE resource_id = $1`, [id]);
+            assert.strictEqual(await on('shares', T), 0, 'Fay\'s share is gone');
+            assert.strictEqual(await on('shares', S), 1, 'Eve\'s share stays');
+            assert.strictEqual(await on('share_members', S), 0, 'Fay is off Eve\'s list');
+            assert.strictEqual(await on('share_transfers', S), 0, 'the transfer to Fay is gone');
         });
 
         await check('an unsigned delivery is refused', async () => {

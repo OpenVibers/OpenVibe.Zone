@@ -27,7 +27,23 @@ async function extraExport(db, subject) {
         { name: 'share-defaults.json', content: defaults }];
 }
 
+/**
+ * Every share the subjects own or appear on (as a member, an asker or either side of a transfer), locked in key order
+ * before any row of the sharing tables is touched. Two erasures at once, say the owner of a share and a member of it,
+ * then wait on the same share rows in the same order: the second waits for the first to commit, and neither holds a
+ * member, request or transfer row the other needs (locking a child first and its share after deadlocked them, 503).
+ * Held until the erasure commits: a member or request added meanwhile waits, then finds no share to point at.
+ */
+const LOCK_SHARES = `SELECT service, kind, resource_id FROM shares WHERE service = $1 AND (
+        owner_subject->>'id' IN (SELECT jsonb_array_elements_text($2::jsonb))
+        OR (kind, resource_id) IN (SELECT kind, resource_id FROM share_members WHERE service = $1 AND subject->>'id' IN (SELECT jsonb_array_elements_text($2::jsonb)))
+        OR (kind, resource_id) IN (SELECT kind, resource_id FROM share_access_requests WHERE service = $1 AND subject->>'id' IN (SELECT jsonb_array_elements_text($2::jsonb)))
+        OR (kind, resource_id) IN (SELECT kind, resource_id FROM share_transfers WHERE service = $1
+            AND (from_subject->>'id' IN (SELECT jsonb_array_elements_text($2::jsonb)) OR to_subject->>'id' IN (SELECT jsonb_array_elements_text($2::jsonb))))
+    ) ORDER BY service, kind, resource_id FOR UPDATE`;
+
 async function extraErase(t, subjects) {
+    await t.many(LOCK_SHARES, ['zone', JSON.stringify(subjects)]);
     for (const subject of subjects) {
         await t.exec('DELETE FROM zone_share_defaults WHERE subject = $1', [subject]);
         await t.exec("DELETE FROM share_members WHERE service = $1 AND subject->>'id' = $2", ['zone', subject]);
@@ -36,9 +52,8 @@ async function extraErase(t, subjects) {
         // The shares they own go, so everything that hangs on those shares goes first: the teammates on the list, the
         // requests other people made and any transfer of them. Each of these points at its share by key (0005), so a
         // row left behind would refuse the delete and no part of the erasure would happen.
+        // Those shares are already locked (LOCK_SHARES above).
         const owned = "SELECT service, kind, resource_id FROM shares WHERE service = $1 AND owner_subject->>'id' = $2";
-        // Held until the erasure commits: a member or request added meanwhile waits, then finds no share to point at.
-        await t.many(`${owned} FOR UPDATE`, ['zone', subject]);
         for (const table of ['share_members', 'share_access_requests', 'share_transfers']) {
             await t.exec(`DELETE FROM ${table} WHERE (service, kind, resource_id) IN (${owned})`, ['zone', subject]);
         }
@@ -52,4 +67,4 @@ function create({ db, log = console } = {}) {
     return createAccountData({ db, service: 'zone', tables: TABLES, extraExport, extraErase, log });
 }
 
-module.exports = { create, TABLES, TOPICS };
+module.exports = { create, TABLES, TOPICS, extraErase };
