@@ -10,7 +10,7 @@ const TTL_MS = 10 * 60_000;
 const TIMEOUT_MS = 2_000;
 
 function createMediaLimits({ config, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console } = {}) {
-    let cache = { at: 0, byId: null };
+    let cache = { at: -Infinity, byId: null };   // never read yet
     let inflight = null;
 
     async function refresh() {
@@ -30,7 +30,8 @@ function createMediaLimits({ config, fetchImpl = globalThis.fetch, now = () => D
     return {
         /** Map of limit id → { id, label, unit, production, sandbox }; empty when Media has not answered yet. */
         async get() {
-            if (cache.byId && now() - cache.at < TTL_MS) return cache.byId;
+            // Whatever the last outcome was: a failed read is not asked again before the TTL either.
+            if (now() - cache.at < TTL_MS) return cache.byId || new Map();
             inflight = inflight || refresh().finally(() => { inflight = null; });
             return await inflight;
         },
