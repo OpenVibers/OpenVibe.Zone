@@ -227,11 +227,20 @@ function createApi(ctx) {
         const seen = await ctx.s.db.maybe('SELECT digest, response FROM zone_control_log WHERE caller = $1 AND project_id = $2 AND idempotency_key = $3', [caller, request.project_id, request.idempotency_key]);
         if (seen) {
             if (seen.digest !== digest) return send(req, res, 409, 'control.idempotency_conflict', 'this idempotency_key was used for another request');
-            return res.json(typeof seen.response === 'string' ? JSON.parse(seen.response) : seen.response);
+            const kept = typeof seen.response === 'string' ? JSON.parse(seen.response) : seen.response;
+            // A 'failed' answer is not final; the release before this one kept those too: decide again.
+            if (!kept || kept.state !== 'failed') return res.json(kept);
         }
         const answer = await decide(request);
+        // Only a final answer is kept for the key. A 'failed' one (Network or Media could not be asked; nothing was
+        // changed) is returned unstored, so the same key's retry decides again; a zone already deleting then says done.
+        if (answer.state !== 'done' && answer.state !== 'refused') return res.json(answer);
+        // A final answer replaces a kept 'failed' one of the same request, never a final one or another request's.
         await ctx.s.db.exec(`INSERT INTO zone_control_log (caller, project_id, idempotency_key, digest, response, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`, [caller, request.project_id, request.idempotency_key, digest, JSON.stringify(answer), ctx.s.now()]);
+            VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (caller, project_id, idempotency_key) DO UPDATE
+            SET response = EXCLUDED.response, created_at = EXCLUDED.created_at
+            WHERE zone_control_log.response->>'state' = 'failed' AND zone_control_log.digest = EXCLUDED.digest`,
+        [caller, request.project_id, request.idempotency_key, digest, JSON.stringify(answer), ctx.s.now()]);
         res.json(answer);
     }));
 
