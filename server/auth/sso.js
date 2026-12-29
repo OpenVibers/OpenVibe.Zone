@@ -28,6 +28,8 @@ const { createSsoClient, COOKIES, parseCookies } = require('openvibe-sdk/sso');
 const ACCESS_COOKIE = 'zone_at';
 const REFRESH_COOKIE = 'zone_rt';
 const HINT_COOKIE = 'ov_sso_hint';
+/** The rotation the middleware made for this request, so a route does not rotate the same token again. */
+const ROTATED = Symbol('zone.rotated');
 
 /** The cookie names a session is read from: the site's own before the move, the SDK's now. */
 const SESSION_COOKIES = [COOKIES.access, ACCESS_COOKIE];
@@ -145,28 +147,38 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
 
     /**
      * The access token expired (or is gone) but the refresh token is still there: rotate it and write the SDK's own
-     * cookies, the same names and options the SDK uses. The old cookies are cleared.
+     * cookies, the same names and options the SDK uses. The old cookies are cleared. The outcome:
+     * - 'fresh' (with claims and token), 'none' (no refresh cookie);
+     * - 'ended': Network will not take this token again, and its cookies are cleared;
+     * - 'refused': Network said no but the cookie is kept (a lost race, a body that is not Network's, this site's client);
+     * - 'unreachable': Network did not answer, or answered with nothing to sign in with.
      */
-    async function refreshSession(req, res) {
+    async function rotate(req, res) {
         const c = parseCookies(req);
         const rt = c[COOKIES.refresh] || c[REFRESH_COOKIE];
-        if (!rt) return null;
+        if (!rt) return { outcome: 'none' };
         let data = null;
         try { data = await sso.tokenGrant({ grant_type: 'refresh_token', refresh_token: rt }); } catch (err) {
             if (refusedForGood(err)) {
                 res.clearCookie(COOKIES.refresh, { path: '/auth' });
                 res.clearCookie(REFRESH_COOKIE, { path: '/' });
+                return { outcome: 'ended' };
             }
-            return null;
+            return { outcome: err && err.status && err.status < 500 ? 'refused' : 'unreachable' };
         }
-        if (!data || !data.access_token) return null;
+        if (!data || !data.access_token) return { outcome: 'unreachable' };
         const claims = await sso.verify(data.access_token);
-        if (!claims) return null;
+        if (!claims) return { outcome: 'unreachable' };
         res.cookie(COOKIES.access, data.access_token, { ...cookieBase(), maxAge: 24 * 60 * 60 * 1000 });
         if (data.refresh_token) res.cookie(COOKIES.refresh, data.refresh_token, { ...cookieBase(), path: '/auth', maxAge: 30 * 24 * 60 * 60 * 1000 });
         res.clearCookie(ACCESS_COOKIE, { path: '/' });
         res.clearCookie(REFRESH_COOKIE, { path: '/' });
-        return { claims, token: data.access_token };
+        return { outcome: 'fresh', claims, token: data.access_token };
+    }
+
+    async function refreshSession(req, res) {
+        const r = await rotate(req, res);
+        return r.outcome === 'fresh' ? { claims: r.claims, token: r.token } : null;
     }
 
     /** req.user and req.token for a valid session; req.viewer keeps this site's pages working as they are. */
@@ -177,7 +189,9 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
             optional(req, res, async () => {
                 try {
                     if (req.user && req.token) { req.viewer = viewerFrom(req.user, req.token); return next(); }
-                    const fresh = await refreshSession(req, res);
+                    const done = await rotate(req, res);
+                    req[ROTATED] = done;
+                    const fresh = done.outcome === 'fresh' ? done : null;
                     if (fresh) {
                         req.user = fresh.claims;
                         req.token = fresh.token;
@@ -269,7 +283,19 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
             return res.redirect(303, sanitizeNext(req.query.next, config));
         });
 
-        // The SDK's own routes: /login, /callback, /fedcm, /refresh, /health.
+        // POST /auth/refresh answers with the rotation this request already made. The SDK's own handler would rotate the
+        // token the middleware has just rotated: Network calls that "already used", and the SDK then clears the new
+        // cookies in the same answer, signing out a person whose session was fine. It also clears on a lost race.
+        r.post('/refresh', (req, res, next) => Promise.resolve(req[ROTATED] || rotate(req, res)).then((done) => {
+            res.set('Cache-Control', 'no-store');
+            if (done.outcome === 'fresh') return res.json({ token: done.token, user: meOf(done.claims) });
+            if (done.outcome === 'none') return res.status(401).json({ error: 'No refresh token' });
+            if (done.outcome === 'unreachable') return res.status(502).json({ error: 'OpenVibe.Network could not be reached' });
+            if (done.outcome === 'ended') return res.status(401).json({ error: 'The session ended. Please sign in again.' });
+            return res.status(401).json({ error: 'The session was not refreshed; try again.' });
+        }, next));
+
+        // The SDK's own routes: /login, /callback, /fedcm, /health (its /refresh is answered above).
         r.use(sso.router(express));
         return r;
     }

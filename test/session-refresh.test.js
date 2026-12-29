@@ -85,6 +85,53 @@ const { boot, check, done } = require('./helpers/boot');
         assert.strictEqual(back.status, 200, 'the kept cookie still signs the person in');
     });
 
+    // POST /auth/refresh: the middleware has already rotated an expired session's token by the time the route runs, so
+    // the route must answer with that rotation, not send the old token again ("already used") and clear the new one.
+    const post = (cookie) => s.get('/auth/refresh', { method: 'POST', cookie });
+    const clearsSession = (res) => cookies(res).some((c) => /^(ov_refresh|ov_token)=;/.test(c));
+
+    await check('POST /auth/refresh with only a live refresh cookie rotates it once and keeps the session', async () => {
+        s.network.state.refresh.set('rt_post', ada);
+        const before = grants();
+        const res = await post('ov_refresh=rt_post');
+        assert.strictEqual(res.status, 200, res.text);
+        assert.ok(res.json().token, 'the new access token');
+        assert.strictEqual(res.json().user.username, 'ada');
+        assert.strictEqual(grants() - before, 1, 'Network was asked once');
+        assert.ok(setsRefresh(res), cookies(res).join(' | '));
+        assert.ok(!clearsSession(res), cookies(res).join(' | '));
+    });
+
+    await check('POST /auth/refresh with a live access cookie too rotates the refresh token', async () => {
+        s.network.state.refresh.set('rt_post_live', ada);
+        const res = await post(`${s.signIn(ada)}; ov_refresh=rt_post_live`);
+        assert.strictEqual(res.status, 200, res.text);
+        assert.ok(setsRefresh(res) && !clearsSession(res), cookies(res).join(' | '));
+    });
+
+    await check('two POST /auth/refresh at once: the loser clears nothing', async () => {
+        s.network.state.refresh.set('rt_post_race', ada);
+        const [one, two] = await Promise.all([post('ov_refresh=rt_post_race'), post('ov_refresh=rt_post_race')]);
+        const [won, lost] = setsRefresh(one) ? [one, two] : [two, one];
+        assert.strictEqual(won.status, 200, won.text);
+        assert.ok(!touchesRefresh(lost) && !clearsSession(lost), cookies(lost).join(' | '));
+    });
+
+    await check('POST /auth/refresh with a token Network refuses ends the session; with Network down it keeps it', async () => {
+        const res = await post('ov_refresh=rt_refused_post');
+        assert.strictEqual(res.status, 401, res.text);
+        assert.ok(cleared(res, 'ov_refresh', '/auth'), cookies(res).join(' | '));
+        s.network.state.refresh.set('rt_post_down', ada);
+        s.network.setDown(true);
+        try {
+            const down = await post('ov_refresh=rt_post_down');
+            assert.strictEqual(down.status, 502, down.text);
+            assert.ok(!touchesRefresh(down), cookies(down).join(' | '));
+        } finally { s.network.setDown(false); }
+        const none = await post('');
+        assert.strictEqual(none.status, 401);
+    });
+
     await s.close();
     done();
 })();
