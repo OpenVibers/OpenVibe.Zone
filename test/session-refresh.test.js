@@ -132,6 +132,55 @@ const { boot, check, done } = require('./helpers/boot');
         assert.strictEqual(none.status, 401);
     });
 
+    // GET /auth/me on the page where the refresh happens: the middleware has rotated the session, and the navbar must
+    // show that person, not a 401 read from the request's old (expired or missing) access cookie.
+    await check('GET /auth/me with only a live refresh cookie shows the person and rotates once', async () => {
+        s.network.state.refresh.set('rt_me', ada);
+        const before = grants();
+        const res = await s.get('/auth/me', { cookie: 'ov_refresh=rt_me' });
+        assert.strictEqual(res.status, 200, res.text);
+        assert.strictEqual(res.json().user.username, 'ada');
+        assert.strictEqual(res.json().user.subject_id, ada.subject);
+        assert.strictEqual(grants() - before, 1, 'Network was asked once');
+        assert.ok(setsRefresh(res) && !clearsSession(res), cookies(res).join(' | '));
+        assert.match(res.headers.get('cache-control') || '', /private/);
+    });
+
+    await check('GET /auth/me with an expired access cookie and a live refresh cookie shows the person', async () => {
+        s.network.state.refresh.set('rt_me_expired', ada);
+        const expired = s.network.userToken(ada, { ttl: -60 });
+        const res = await s.get('/auth/me', { cookie: `ov_token=${expired}; ov_refresh=rt_me_expired` });
+        assert.strictEqual(res.status, 200, res.text);
+        assert.strictEqual(res.json().user.username, 'ada');
+    });
+
+    await check('two GET /auth/me at once with one refresh cookie: one shows the person, the other clears nothing', async () => {
+        s.network.state.refresh.set('rt_me_race', ada);
+        const [one, two] = await Promise.all([s.get('/auth/me', { cookie: 'ov_refresh=rt_me_race' }), s.get('/auth/me', { cookie: 'ov_refresh=rt_me_race' })]);
+        const [won, lost] = setsRefresh(one) ? [one, two] : [two, one];
+        assert.strictEqual(won.status, 200, won.text);
+        assert.strictEqual(won.json().user.username, 'ada');
+        assert.strictEqual(lost.status, 401, lost.text);
+        assert.ok(!touchesRefresh(lost) && !clearsSession(lost), cookies(lost).join(' | '));
+    });
+
+    await check('GET /auth/me with a bearer header that does not verify stays 401, even with a live refresh cookie', async () => {
+        s.network.state.refresh.set('rt_me_bearer', ada);
+        const res = await s.get('/auth/me', { cookie: 'ov_refresh=rt_me_bearer', headers: { authorization: 'Bearer not-a-token' } });
+        assert.strictEqual(res.status, 401, res.text);
+    });
+
+    await check('GET /auth/me with a refresh cookie Network refuses, or Network down, is still 401', async () => {
+        const refused = await s.get('/auth/me', { cookie: 'ov_refresh=rt_me_refused' });
+        assert.strictEqual(refused.status, 401, refused.text);
+        s.network.state.refresh.set('rt_me_down', ada);
+        s.network.setDown(true);
+        try {
+            const down = await s.get('/auth/me', { cookie: 'ov_refresh=rt_me_down' });
+            assert.strictEqual(down.status, 401, down.text);
+        } finally { s.network.setDown(false); }
+    });
+
     await s.close();
     done();
 })();

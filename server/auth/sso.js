@@ -229,12 +229,17 @@ function createSso({ config, keys, fetchImpl = globalThis.fetch, now = () => Dat
         // until the cache is cleared, which on phones left people on the account chooser with no session (2026-10-28).
 
         // GET /auth/me: the shared navbar's answer. A guest is { user: null } (200); a session that does not verify
-        // is 401, as it always was here.
+        // is 401, as it always was here. When the middleware has just rotated an expired session for this request, the
+        // answer is that new session: the request's own access cookie is the old one (or none), so verifying it said
+        // 401 and the navbar showed a signed-in person as signed out on the page where the refresh happened. A bearer
+        // header that does not verify stays 401: the rotation read the cookies, not the header.
         r.get('/me', async (req, res) => {
             res.set('Cache-Control', cache.htmlHeaders({ private: true }));
             const c = parseCookies(req);
             const presented = Boolean(c[COOKIES.access] || c[ACCESS_COOKIE] || c[COOKIES.refresh] || c[REFRESH_COOKIE] || req.get('authorization'));
             if (!presented) return res.json({ user: null });
+            const rotated = req[ROTATED];
+            if (rotated && rotated.outcome === 'fresh' && !req.get('authorization')) return res.json({ user: meOf(rotated.claims) });
             const claims = await sso.verify(sso.extractToken(req));
             if (!claims) return res.status(401).json({ error: 'Not signed in' });
             return res.json({ user: meOf(claims) });
