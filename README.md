@@ -127,7 +127,7 @@ migrations/              the schema
 AGPL-3.0, see LICENSE.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.523.0
+- openvibe-contracts: v0.525.0
 - openvibe-sdk: v0.272.0
 - openvibe-shared: v4.600.0
 <!-- versions:end -->
